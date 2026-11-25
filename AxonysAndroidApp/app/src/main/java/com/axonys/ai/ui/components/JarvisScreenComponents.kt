@@ -1,0 +1,1674 @@
+package com.axonys.ai.ui.components
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.net.Uri
+import android.os.Build
+import androidx.compose.animation.*
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.*
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import com.axonys.ai.AgentResponsibility
+import com.axonys.ai.AxonysChatMessage
+import com.axonys.ai.PrepareCalendarEventResponse
+import com.axonys.ai.WorkspaceDraftItem
+import com.axonys.ai.formatRelativeTimestamp
+import com.axonys.ai.TaskDeadlineCodec
+import com.axonys.ai.calendarConfirmBlockedReason
+import com.axonys.ai.proposalDisplayTitle
+import com.axonys.ai.proposalText
+import com.axonys.ai.proposalReceiptText
+import com.axonys.ai.proposalSpokenText
+import com.axonys.ai.responsibilityStatusLabel
+import com.axonys.ai.taskConfirmBlockedReason
+
+private fun copyTextToClipboard(context: Context, text: String) {
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+    clipboard.setPrimaryClip(ClipData.newPlainText("Axonys", text))
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun AxonysMessageList(
+    messages: List<AxonysChatMessage>,
+    listState: LazyListState,
+    threadColor: Color,
+    isLoading: Boolean,
+    isModelLoading: Boolean,
+    isModelLaunching: Boolean,
+    isOptimizing: Boolean,
+    isToolRunning: Boolean,
+    isListening: Boolean,
+    isSpeaking: Boolean,
+    runningToolName: String?,
+    sentimentColor: Color,
+    onDeleteMessage: (AxonysChatMessage) -> Unit,
+    onEditMessage: (AxonysChatMessage) -> Unit = {},
+    deletedMessageForUndo: AxonysChatMessage? = null,
+    onUndoDeletedMessage: () -> Unit = {},
+    onPrepareProposal: (String) -> Unit,
+    onRegenerateProposal: (String) -> Unit = {},
+    onConfirmProposal: (String) -> Unit,
+    onDismissProposal: (String) -> Unit,
+    onSnoozeProposal: (String, Int) -> Unit,
+    onFeedbackProposal: (String, String) -> Unit,
+    proposalFeedbackPending: String?,
+    proposalFeedbackRecorded: Set<String>,
+    onUndoProposal: (String) -> Unit = {},
+    onTypewriterComplete: (AxonysChatMessage) -> Unit,
+    // Appui long « Confier à Axonys » (messages utilisateur) + palier 1 agenda.
+    onEntrustMessage: (AxonysChatMessage) -> Unit = {},
+    // États pour expliquer un bouton confirmer indisponible (jamais muet).
+    mcpActionsEnabled: Boolean = false,
+    cloudAgentEnabled: Boolean = false,
+    taskRemindersEnabled: Boolean = false,
+    calendarPreparationEnabled: Boolean = false,
+    // Fusion agent/chat (2e tranche) : responsabilités suivies affichées dans
+    // le fil, gestion lourde (annuler, détails) restant dans les réglages.
+    trackedResponsibilities: List<AgentResponsibility> = emptyList(),
+    onPauseResponsibility: (String) -> Unit = {},
+    onResumeResponsibility: (String) -> Unit = {},
+    preparedCalendarEvents: Map<String, PrepareCalendarEventResponse> = emptyMap(),
+    onPrepareCalendarEvent: (String, String, String, String, String?) -> Unit = { _, _, _, _, _ -> },
+    onConfirmCalendarEvent: (String) -> Unit = {},
+    // F4c — brouillons Gmail ancrés sous leur proposition (source_id) dans le
+    // fil ; orphelins regroupés en fin de liste. Callbacks ViewModel directs.
+    workspaceDrafts: List<WorkspaceDraftItem> = emptyList(),
+    draftPendingId: String? = null,
+    onConfirmDraft: (String) -> Unit = {},
+    onDiscardDraft: (String) -> Unit = {},
+    onPushDraft: (String) -> Unit = {},
+    onSendDraft: (String) -> Unit = {},
+    // File d'envoi visible : tap sur un message en attente = réessayer.
+    onRetryPending: () -> Unit = {}
+) {
+    var showActionsFor by remember { mutableStateOf<AxonysChatMessage?>(null) }
+    // Dialogue de saisie de l'événement relu (palier 1) : date + heures système.
+    var eventFormFor by remember { mutableStateOf<String?>(null) }
+    // Brouillons ancrés : un seul état d'expansion (rotation = replié, comme
+    // les cartes propositions de la boîte avant elles).
+    var expandedDraftIds by remember { mutableStateOf(setOf<String>()) }
+    // E1 : par défaut tout est compact (bulle parlée + barre de décision,
+    // ou reçu d'une ligne) ; la carte complète n'apparaît qu'en détail.
+    var expandedProposalIds by remember { mutableStateOf(setOf<String>()) }
+    var eventFormSummary by remember { mutableStateOf("") }
+    var eventFormReschedule by remember { mutableStateOf<String?>(null) }
+    val clipboardContext = LocalContext.current
+    Box(Modifier.fillMaxSize()) {
+      LazyColumn(
+        state = listState,
+        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = PaddingValues(bottom = 24.dp)
+      ) {
+        item { Spacer(modifier = Modifier.height(8.dp)) }
+        deletedMessageForUndo?.let { deleted ->
+            item(key = "deleted-message-undo") {
+                DeletedMessageUndoCard(message = deleted, onUndo = onUndoDeletedMessage)
+            }
+        }
+        // Liste courte : contenu ancré en bas, comme un vrai chat —
+        // fini l'océan de vide entre le dernier message et la saisie.
+        // (Le filtrage des décisions traitées est fait en amont, côté ViewModel,
+        // pour rester cohérent avec l'auto-scroll.)
+        if (messages.size <= 3 && !isLoading) {
+            item { Spacer(modifier = Modifier.fillParentMaxHeight(0.55f)) }
+        }
+        val openResponsibilities = trackedResponsibilities.filter {
+            it.status != "completed" && it.status != "cancelled"
+        }
+        itemsIndexed(
+            items = messages,
+            // Les historiques locaux et distants peuvent temporairement
+            // contenir le même message deux fois pendant une synchronisation.
+            // Le serverId reste la base de la clé, mais l'index garantit que
+            // Compose ne plante jamais sur une clé dupliquée.
+            key = { index, msg ->
+                val stableId = msg.serverId?.let { "server-$it" }
+                    ?: msg.id?.takeIf { it.isNotBlank() }
+                    ?: "legacy-${runCatching { msg.hashCode() }.getOrDefault(0)}"
+                "$stableId-$index"
+            }
+        ) { _, msg ->
+            val align = if (msg.isUser) Alignment.CenterEnd else Alignment.CenterStart
+            val bubbleColor = if (msg.isUser) {
+                MaterialTheme.colorScheme.surfaceVariant
+            } else {
+                MaterialTheme.colorScheme.surface
+            }
+            val textColor = MaterialTheme.colorScheme.onSurface
+
+            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = align) {
+                // E1 — l'agent parle : en attente = bulle conversationnelle +
+                // barre compacte. Les tranchées quittent le fil (filtre
+                // proposalFeedVisible) ; le reçu ci-dessous n'est qu'un
+                // garde-fou si une carte décidée arrive encore ici (course
+                // décision/refresh). La carte complète (F4a) n'apparaît
+                // qu'en détail, repliable.
+                // Le brouillon Gmail reste ancré sous sa proposition (source_id).
+                if (msg.isAgentProposal) {
+                    val proposalId = msg.agentProposalId
+                    val proposalExpanded =
+                        proposalId != null && expandedProposalIds.contains(proposalId)
+                    Column(
+                        modifier = Modifier.fillMaxWidth(0.92f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (!proposalExpanded) {
+                            if (msg.agentProposalStatus == "awaiting_confirmation") {
+                                AgentProposalInline(
+                                    message = msg,
+                                    accent = threadColor,
+                                    onPrepare = onPrepareProposal,
+                                    onConfirm = onConfirmProposal,
+                                    onConfirmCalendarEvent = onConfirmCalendarEvent,
+                                    preparedCalendarEvent = proposalId?.let { preparedCalendarEvents[it] },
+                                    onSnooze = onSnoozeProposal,
+                                    onDismiss = onDismissProposal,
+                                    onEventForm = { pid, initialSummary, rescheduleId ->
+                                        eventFormSummary = initialSummary
+                                        eventFormReschedule = rescheduleId
+                                        eventFormFor = pid
+                                    },
+                                    onToggleDetail = {
+                                        if (proposalId != null) {
+                                            expandedProposalIds = expandedProposalIds + proposalId
+                                        }
+                                    }
+                                )
+                            } else {
+                                AgentProposalReceipt(
+                                    message = msg,
+                                    onClick = {
+                                        if (proposalId != null) {
+                                            expandedProposalIds = expandedProposalIds + proposalId
+                                        }
+                                    },
+                                    onUndo = onUndoProposal
+                                )
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (msg.agentProposalStatus == "awaiting_confirmation") {
+                                        "Proposition"
+                                    } else {
+                                        "Décision"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = threadColor
+                                )
+                                TextButton(
+                                    onClick = {
+                                        if (proposalId != null) {
+                                            expandedProposalIds = expandedProposalIds - proposalId
+                                        }
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp)
+                                ) { Text("Replier") }
+                            }
+                            AgentProposalChatCard(
+                                message = msg,
+                                accent = threadColor,
+                                onPrepare = onPrepareProposal,
+                                onRegenerate = onRegenerateProposal,
+                                onConfirm = onConfirmProposal,
+                                mcpActionsEnabled = mcpActionsEnabled,
+                                cloudAgentEnabled = cloudAgentEnabled,
+                                taskRemindersEnabled = taskRemindersEnabled,
+                                calendarPreparationEnabled = calendarPreparationEnabled,
+                                onDismiss = onDismissProposal,
+                                onSnooze = onSnoozeProposal,
+                                onFeedback = onFeedbackProposal,
+                                feedbackPending = proposalFeedbackPending,
+                                feedbackRecorded = proposalFeedbackRecorded,
+                                onUndo = onUndoProposal,
+                                preparedCalendarEvent = proposalId?.let { preparedCalendarEvents[it] },
+                                onEventForm = { pid, initialSummary, rescheduleId ->
+                                    eventFormSummary = initialSummary
+                                    eventFormReschedule = rescheduleId
+                                    eventFormFor = pid
+                                },
+                                onConfirmCalendarEvent = onConfirmCalendarEvent
+                            )
+                        }
+                        if (proposalId != null) {
+                            workspaceDrafts.filter { it.source_id == proposalId && it.status != "discarded" }.forEach { draft ->
+                                DraftCard(
+                                    draft = draft,
+                                    expanded = expandedDraftIds.contains(draft.id),
+                                    busy = draftPendingId == draft.id,
+                                    onToggle = {
+                                        expandedDraftIds = if (expandedDraftIds.contains(draft.id))
+                                            expandedDraftIds - draft.id else expandedDraftIds + draft.id
+                                    },
+                                    onCopy = { copyTextToClipboard(clipboardContext, draft.body) },
+                                    onConfirm = { onConfirmDraft(draft.id) },
+                                    onDiscard = { onDiscardDraft(draft.id) },
+                                    onPushGmail = { onPushDraft(draft.id) },
+                                    onSendGmail = { onSendDraft(draft.id) }
+                                )
+                            }
+                        }
+                    }
+                } else if (msg.isUser) {
+                    // Bulle utilisateur compacte : fond mat sobre, bordure fine 1px
+                    Box(
+                        modifier = Modifier.widthIn(max = 340.dp)
+                            .padding(vertical = 4.dp)
+                            .background(
+                                color = if (msg.pendingSend) bubbleColor.copy(alpha = 0.55f) else bubbleColor,
+                                shape = RoundedCornerShape(12.dp)
+                            )
+                            .border(
+                                width = 1.dp,
+                                color = MaterialTheme.colorScheme.outline,
+                                shape = RoundedCornerShape(12.dp)
+                            )
+                            .combinedClickable(
+                                onLongClick = { showActionsFor = msg },
+                                onClick = { if (msg.pendingSend) onRetryPending() }
+                            )
+                    ) {
+                        Column {
+                            FormattedMessage(
+                                text = (msg.text as String?) ?: "",
+                                isUser = true,
+                                color = textColor,
+                                imageResult = msg.imageResult,
+                                innerPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                onLongPress = { showActionsFor = msg }
+                            )
+                            if (msg.pendingSend) {
+                                AxonysPendingCaption(
+                                    text = "En attente de connexion — toucher pour réessayer",
+                                    modifier = Modifier.align(Alignment.End)
+                                        .padding(end = 12.dp, bottom = 6.dp)
+                                )
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .align(Alignment.End)
+                                    .padding(end = 6.dp, bottom = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                formatRelativeTimestamp(msg.sentAt)?.let {
+                                    Text(
+                                        it,
+                                        fontSize = 9.sp,
+                                        color = textColor.copy(alpha = 0.55f)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        copyTextToClipboard(clipboardContext, msg.text)
+                                    },
+                                    modifier = Modifier.size(22.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.ContentCopy,
+                                        contentDescription = "Copier",
+                                        tint = textColor.copy(alpha = 0.6f),
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                } else {
+                    // Réponse IA pleine largeur, sans bulle : texte seul sur fond
+                    // d'écran (style ChatGPT/Gemini), marges resserrées, bouton
+                    // copier explicite (le markdown brut est copié, pas le rendu).
+                    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+                        Box(
+                            modifier = Modifier.fillMaxWidth()
+                                .combinedClickable(onLongClick = { showActionsFor = msg }, onClick = {})
+                        ) {
+                            FormattedMessage(
+                                text = (msg.text as String?) ?: "",
+                                isUser = false,
+                                color = textColor,
+                                imageResult = msg.imageResult,
+                                innerPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                                onLongPress = { showActionsFor = msg }
+                            )
+                        }
+                        if (!msg.isThinking) {
+                            CopyMessageButton(
+                                text = (msg.text as String?) ?: "",
+                                sentAt = msg.sentAt
+                            )
+                        }
+                    }
+                }
+                }
+        }
+
+        // Fusion agent/chat : responsabilités en cours visibles en bas du fil,
+        // là où se porte le regard. Terminées exclues ; annulation en Réglages
+        // (irréversible, pas un tap anodin du chat).
+        if (openResponsibilities.isNotEmpty()) {
+            item {
+                ResponsibilityTrackerCard(
+                    responsibilities = openResponsibilities,
+                    accent = threadColor,
+                    onPause = onPauseResponsibility,
+                    onResume = onResumeResponsibility
+                )
+            }
+        }
+        // Brouillons orphelins (proposition masquée par le triage ou sortie de
+        // la fenêtre 7 jours) : regroupés ici plutôt que perdus avec la boîte.
+        val anchoredIds = messages.mapNotNullTo(mutableSetOf()) { it.agentProposalId }
+        val orphanDrafts = workspaceDrafts.filter { it.source_id !in anchoredIds && it.status != "discarded" }
+        if (orphanDrafts.isNotEmpty()) {
+            item {
+                Text(
+                    "Brouillons Gmail en attente",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            items(orphanDrafts, key = { "orphan-draft-${it.id}" }) { draft ->
+                DraftCard(
+                    draft = draft,
+                    expanded = expandedDraftIds.contains(draft.id),
+                    busy = draftPendingId == draft.id,
+                    onToggle = {
+                        expandedDraftIds = if (expandedDraftIds.contains(draft.id))
+                            expandedDraftIds - draft.id else expandedDraftIds + draft.id
+                    },
+                    onCopy = { copyTextToClipboard(clipboardContext, draft.body) },
+                    onConfirm = { onConfirmDraft(draft.id) },
+                    onDiscard = { onDiscardDraft(draft.id) },
+                    onPushGmail = { onPushDraft(draft.id) },
+                    onSendGmail = { onSendDraft(draft.id) }
+                )
+            }
+        }
+        if (isLoading) {
+            item {
+                // Un seul état de chargement : orbe + statut éventuel.
+                val status = when {
+                    isToolRunning -> runningToolName?.let { "${friendlyToolLabel(it)} en cours…" }
+                    isModelLoading || isOptimizing -> "Chargement du modèle…"
+                    isModelLaunching -> "Démarrage…"
+                    isListening -> "Écoute…"
+                    isSpeaking -> "Lecture…"
+                    else -> null
+                }
+                AxonysThinkingIndicator(
+                    status = status,
+                    color = threadColor,
+                    fast = isToolRunning || isListening || isSpeaking
+                )
+            }
+        }
+        item { Spacer(modifier = Modifier.height(8.dp)) }
+      }
+      showActionsFor?.let { target ->
+          DropdownMenu(expanded = true, onDismissRequest = { showActionsFor = null }) {
+              DropdownMenuItem(text = { Text("Copier") }, onClick = {
+                  copyTextToClipboard(clipboardContext, target.text)
+                  showActionsFor = null
+                  showActionsFor = null
+              })
+              if (target.isUser) {
+                  DropdownMenuItem(text = { Text("Modifier / Reprendre") }, onClick = {
+                      onEditMessage(target)
+                      showActionsFor = null
+                  })
+              }
+              // Appui long « Confier à Axonys » : le modèle rédige un brouillon
+              // d'objectif depuis ce message, puis la création explicite suit.
+              val targetText = (target.text as String?).orEmpty()
+              if (target.isUser && targetText.trim().length >= 20) {
+                  DropdownMenuItem(text = { Text("Confier à Axonys") }, onClick = {
+                      onEntrustMessage(target)
+                      showActionsFor = null
+                  })
+              }
+              DropdownMenuItem(text = { Text("Supprimer", color = MaterialTheme.colorScheme.error) }, onClick = {
+                  onDeleteMessage(target)
+                  showActionsFor = null
+              })
+          }
+      }
+      eventFormFor?.let { proposalId ->
+          CalendarEventFormDialog(
+              initialSummary = eventFormSummary,
+              rescheduleEventId = eventFormReschedule,
+              onDismiss = { eventFormFor = null; eventFormReschedule = null },
+              onConfirm = { summary, startIso, endIso, rescheduleId ->
+                  onPrepareCalendarEvent(proposalId, summary, startIso, endIso, rescheduleId)
+                  eventFormFor = null
+                  eventFormReschedule = null
+              }
+          )
+      }
+    }
+}
+
+@Composable
+private fun DeletedMessageUndoCard(message: AxonysChatMessage, onUndo: () -> Unit) {
+    AxonysUndoBar(
+        actionTitle = "Message supprimé : ${(message.text as String?).orEmpty().trim().take(72)}",
+        onUndo = onUndo
+    )
+}
+
+/**
+ * Saisie de l'événement relu (palier 1) : titre + début/fin via les sélecteurs
+ * système. L'aperçu exact affiché ensuite est ce qui sera créé après confirmation.
+ */
+@Composable
+internal fun CalendarEventFormDialog(
+    initialSummary: String,
+    rescheduleEventId: String? = null,
+    onDismiss: () -> Unit,
+    onConfirm: (String, String, String, String?) -> Unit
+) {
+    val context = LocalContext.current
+    var summary by remember(initialSummary) { mutableStateOf(initialSummary) }
+    val zone = java.util.TimeZone.getDefault()
+    val startCal = remember {
+        java.util.Calendar.getInstance(zone).apply { add(java.util.Calendar.HOUR_OF_DAY, 1) }
+    }
+    val endCal = remember {
+        java.util.Calendar.getInstance(zone).apply { add(java.util.Calendar.HOUR_OF_DAY, 2) }
+    }
+    var startLabel by remember { mutableStateOf(formatEventMoment(startCal)) }
+    var endLabel by remember { mutableStateOf(formatEventMoment(endCal)) }
+
+    fun pickMoment(target: java.util.Calendar, onPicked: () -> Unit) {
+        android.app.DatePickerDialog(
+            context,
+            { _, year, month, day ->
+                target.set(java.util.Calendar.YEAR, year)
+                target.set(java.util.Calendar.MONTH, month)
+                target.set(java.util.Calendar.DAY_OF_MONTH, day)
+                android.app.TimePickerDialog(
+                    context,
+                    { _, hour, minute ->
+                        target.set(java.util.Calendar.HOUR_OF_DAY, hour)
+                        target.set(java.util.Calendar.MINUTE, minute)
+                        target.set(java.util.Calendar.SECOND, 0)
+                        target.set(java.util.Calendar.MILLISECOND, 0)
+                        if (!endCal.after(startCal)) {
+                            endCal.timeInMillis = startCal.timeInMillis + 30 * 60 * 1000L
+                            endLabel = formatEventMoment(endCal)
+                        }
+                        startLabel = formatEventMoment(startCal)
+                        onPicked()
+                    },
+                    target.get(java.util.Calendar.HOUR_OF_DAY),
+                    target.get(java.util.Calendar.MINUTE),
+                    true
+                ).show()
+            },
+            target.get(java.util.Calendar.YEAR),
+            target.get(java.util.Calendar.MONTH),
+            target.get(java.util.Calendar.DAY_OF_MONTH)
+        ).show()
+    }
+
+    AxonysDialog(
+        title = if (rescheduleEventId != null) "Déplacer le rendez-vous" else "Renseigner l’événement",
+        message = "",
+        confirmLabel = "Relire",
+        onConfirm = {
+            onConfirm(summary.trim(), formatEventIso(startCal), formatEventIso(endCal), rescheduleEventId)
+        },
+        confirmEnabled = summary.trim().isNotEmpty() && endCal.after(startCal),
+        dismissLabel = "Annuler",
+        onDismiss = onDismiss,
+        messageContent = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = summary,
+                    onValueChange = { summary = it.take(160) },
+                    label = { Text("Titre") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                AxonysOutlinedButton(
+                    text = "Début : $startLabel",
+                    onClick = { pickMoment(startCal) {} },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                AxonysOutlinedButton(
+                    text = "Fin : $endLabel",
+                    onClick = { pickMoment(endCal) {} },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                AxonysCaption(
+                    text = if (rescheduleEventId != null) "Relis bien : l’événement existant sera déplacé exactement à ces horaires après ta confirmation."
+                    else "Relis bien : c’est exactement ce qui sera créé après ta confirmation."
+                )
+            }
+        }
+    )
+}
+
+private fun formatEventMoment(cal: java.util.Calendar): String {
+    val date = java.text.SimpleDateFormat("EEE d MMM HH:mm", java.util.Locale.getDefault())
+    date.timeZone = cal.timeZone
+    return date.format(cal.time)
+}
+
+private fun formatEventIso(cal: java.util.Calendar): String {
+    val iso = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX", java.util.Locale.getDefault())
+    iso.timeZone = cal.timeZone
+    return iso.format(cal.time)
+}
+
+/**
+ * Suivi des responsabilités dans le fil (fusion agent/chat, 2e tranche) :
+ * titre + progression + pause/reprise. Lecture seule pour le reste ;
+ * l'annulation et le détail restent dans les réglages.
+ */
+@Composable
+private fun ResponsibilityTrackerCard(
+    responsibilities: List<AgentResponsibility>,
+    accent: Color,
+    onPause: (String) -> Unit,
+    onResume: (String) -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        colors = CardDefaults.cardColors(containerColor = accent.copy(alpha = 0.10f)),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.30f))
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Suivi Axonys", color = accent, style = MaterialTheme.typography.labelLarge)
+            responsibilities.take(3).forEach { responsibility ->
+                val total = responsibility.steps.size
+                val done = responsibility.steps.count { it.completed }
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        responsibility.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        LinearProgressIndicator(
+                            progress = { if (total == 0) 0f else done.toFloat() / total },
+                            modifier = Modifier.weight(1f),
+                            color = accent,
+                            trackColor = MaterialTheme.colorScheme.surfaceVariant
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            if (total == 0) responsibilityStatusLabel(responsibility.status)
+                            else "$done/$total",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (responsibility.status in setOf("planning", "active", "waiting_for_user")) {
+                            TextButton(onClick = { onPause(responsibility.id) }) { Text("Pause", maxLines = 1) }
+                        }
+                        if (responsibility.status in setOf("paused", "failed", "expired")) {
+                            TextButton(onClick = { onResume(responsibility.id) }) { Text("Reprendre", maxLines = 1) }
+                        }
+                    }
+                }
+                if (responsibility != responsibilities.take(3).last()) {
+                    HorizontalDivider()
+                }
+            }
+            if (responsibilities.size > 3) {
+                Text(
+                    "+${responsibilities.size - 3} autre(s) dans les réglages.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CopyMessageButton(text: String, sentAt: String? = null) {
+    val context = LocalContext.current
+    var copied by remember { mutableStateOf(false) }
+    if (copied) {
+        LaunchedEffect(Unit) {
+            kotlinx.coroutines.delay(1200)
+            copied = false
+        }
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        val stamp = formatRelativeTimestamp(sentAt)
+        if (stamp != null) {
+            Text(
+                stamp,
+                fontSize = 9.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+            )
+        } else {
+            Spacer(modifier = Modifier.width(1.dp))
+        }
+        IconButton(
+            onClick = {
+                copyTextToClipboard(context, text)
+                copied = true
+            },
+            modifier = Modifier.size(32.dp)
+        ) {
+            Icon(
+                imageVector = if (copied) Icons.Filled.Check else Icons.Filled.ContentCopy,
+                contentDescription = if (copied) "Copié" else "Copier le message",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                modifier = Modifier.size(16.dp)
+            )
+        }
+    }
+}
+
+/** Brouillon Gmail : livrable d'un suivi e-mail confirmé (copie manuelle,
+ *  validation ou abandon — jamais d'envoi). Rapatriée de la boîte
+ *  Propositions supprimée (F4c) : mêmes gestes, ancrée sous sa proposition. */
+@Composable
+internal fun DraftCard(
+    draft: WorkspaceDraftItem,
+    expanded: Boolean,
+    busy: Boolean,
+    onToggle: () -> Unit,
+    onCopy: () -> Unit,
+    onConfirm: () -> Unit,
+    onDiscard: () -> Unit,
+    onPushGmail: () -> Unit,
+    onSendGmail: () -> Unit
+) {
+    var copied by remember { mutableStateOf(false) }
+    if (copied) {
+        LaunchedEffect(Unit) {
+            kotlinx.coroutines.delay(1200)
+            copied = false
+        }
+    }
+    Surface(
+        onClick = onToggle,
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+            Text(
+                draft.subject ?: "Sans objet",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            draft.recipient?.takeIf { it.isNotBlank() }?.let {
+                Text(
+                    "Pour : $it",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (expanded) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(draft.body, style = MaterialTheme.typography.bodySmall)
+                if (!draft.external_draft_id.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        if (!draft.sent_at.isNullOrBlank()) "Envoyé depuis Gmail."
+                        else "Dans Gmail — à relire et envoyer depuis Gmail (aucun envoi automatique).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            onCopy()
+                            copied = true
+                        },
+                        enabled = !busy,
+                        modifier = Modifier.weight(1f)
+                    ) { Text(if (copied) "Copié" else "Copier") }
+                    if (draft.status == "prepared") {
+                        OutlinedButton(
+                            onClick = onConfirm,
+                            enabled = !busy,
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Valider") }
+                    }
+                    if (draft.status == "confirmed" && draft.external_draft_id.isNullOrBlank()) {
+                        OutlinedButton(
+                            onClick = onPushGmail,
+                            enabled = !busy,
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Créer dans Gmail") }
+                    }
+                    if (draft.status == "confirmed" && !draft.external_draft_id.isNullOrBlank()
+                        && draft.sent_at.isNullOrBlank()) {
+                        OutlinedButton(
+                            onClick = onSendGmail,
+                            enabled = !busy,
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Envoyer") }
+                    }
+                    TextButton(
+                        onClick = onDiscard,
+                        enabled = !busy,
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Abandonner", color = MaterialTheme.colorScheme.error) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun AgentProposalLegacyCard(
+    message: AxonysChatMessage,
+    accent: Color,
+    onPrepare: (String) -> Unit,
+    onRegenerate: (String) -> Unit = {},
+    onConfirm: (String) -> Unit,
+    mcpActionsEnabled: Boolean = false,
+    cloudAgentEnabled: Boolean = false,
+    taskRemindersEnabled: Boolean = false,
+    calendarPreparationEnabled: Boolean = false,
+    onDismiss: (String) -> Unit,
+    onSnooze: (String, Int) -> Unit,
+    onFeedback: (String, String) -> Unit,
+    feedbackPending: String?,
+    feedbackRecorded: Set<String>,
+    onUndo: (String) -> Unit = {},
+    // Palier 1 + T8b : aperçu relu + création ou déplacement d'événement (carte agenda uniquement).
+    preparedCalendarEvent: PrepareCalendarEventResponse? = null,
+    onEventForm: (String, String, String?) -> Unit = { _, _, _ -> },
+    onConfirmCalendarEvent: (String) -> Unit = {}
+) {
+    val proposalId = message.agentProposalId ?: return
+    val type = message.agentProposalType.orEmpty()
+    val args = message.agentProposalArguments
+    val title = proposalDisplayTitle(type, args)
+    val subject = (args.proposalText("task_title") ?: args.proposalText("event_title")
+        ?: args.proposalText("subject"))
+        ?.takeIf { it.isNotBlank() && it.trim() != title }
+    val starts = args.proposalText("starts_at")?.let { TaskDeadlineCodec.display(it) }
+    val reason = args.proposalText("reason")
+    val sourceLabel = when (args.proposalText("source")) {
+        "axonys" -> "Tâche Axonys"
+        "google_calendar" -> "Google Calendar"
+        else -> null
+    }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(0.92f).padding(vertical = 4.dp),
+        colors = CardDefaults.cardColors(containerColor = accent.copy(alpha = 0.12f)),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.35f))
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Proposition Axonys", color = accent, style = MaterialTheme.typography.labelLarge)
+            Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            sourceLabel?.let { Text("Source : $it", style = MaterialTheme.typography.labelMedium) }
+            subject?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+            starts?.let { Text("Rendez-vous : $it", style = MaterialTheme.typography.bodySmall) }
+            reason?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            args.proposalText("needs_from_user")?.takeIf { it.isNotBlank() }?.let {
+                Text("Pour avancer, Axonys a besoin de : $it", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+            }
+            args.proposalText("tried_alternatives")?.takeIf { it.isNotBlank() }?.let {
+                Text("Déjà tenté sans succès : $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            message.agentProposalExpiresAt?.let { Text("Expire : ${TaskDeadlineCodec.display(it)}", style = MaterialTheme.typography.labelSmall) }
+            when (message.agentProposalStatus) {
+                "awaiting_confirmation" -> Text("À toi de décider. Aucune tâche ne sera créée sans ta confirmation.", style = MaterialTheme.typography.bodySmall)
+                "accepted" -> Text("Action confirmée : exécution en attente.", style = MaterialTheme.typography.bodySmall)
+                "completed", "failed" -> message.agentProposalResultSummary?.let {
+                    Text(it, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                }
+                // Statuts tranchés : libellé honnête, jamais d'invite à décider.
+                "rejected" -> Text("Ignorée.", style = MaterialTheme.typography.bodySmall)
+                "undone" -> Text("Annulée.", style = MaterialTheme.typography.bodySmall)
+                else -> Text("Expirée.", style = MaterialTheme.typography.bodySmall)
+            }
+            // Undo exposé seulement si réversible (flag serveur, repli local
+            // sur les 2 types historiquement annulables). Sinon message honnête.
+            val canUndo = message.agentProposalReversible
+                ?: (type == "task_breakdown" || type == "day_replan" || type == "commitment_follow_up")
+            if ((message.agentProposalStatus == "completed"
+                    || ((type == "commitment_follow_up" || type == "skill_preview")
+                        && message.agentProposalStatus == "accepted"))
+                && canUndo) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+                    IconButton(
+                        onClick = { onUndo(proposalId) },
+                        enabled = !message.isProposalConfirming,
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.Undo,
+                            contentDescription = "Annuler cette action",
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            } else if (message.agentProposalStatus == "completed") {
+                Text(
+                    "Action externe déjà exécutée : annulation indisponible ici.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            // E-mail : le brouillon montré EST celui créé au Confirm (même texte).
+            if (type == "email_follow_up") {
+                message.preparedDraft?.takeIf { it.isNotBlank() }?.let { draft ->
+                    HorizontalDivider()
+                    Text("Projet de réponse (relu avant envoi) :", style = MaterialTheme.typography.labelMedium)
+                    Text(draft, style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+            message.preparedPlan?.let { plan ->
+                if (type == "email_follow_up" && message.preparedDraft?.isNotBlank() == true) return@let
+                HorizontalDivider()
+                plan.forEachIndexed { index, step -> Text("${index + 1}. $step") }
+                if (type == "task_breakdown" && message.agentProposalStatus == "awaiting_confirmation") {
+                    Text("Confirmer ajoutera ces ${plan.size} étapes comme tâches Axonys.",
+                        style = MaterialTheme.typography.bodySmall)
+                    TextButton(
+                        onClick = { onRegenerate(proposalId) },
+                        enabled = !message.isProposalPreparing
+                    ) {
+                        Text(
+                            if (message.isProposalPreparing) "Préparation…" else "Refaire le plan",
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+            // Actions : le bouton principal occupe toute la largeur, les actions
+            // secondaires se partagent l'espace à parts égales (jamais de
+            // coupure de mot comme « Reporte/r 1 h »).
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (message.agentProposalStatus == "awaiting_confirmation" &&
+                    (type == "task_breakdown" || type == "calendar_agenda_prep" || type == "email_follow_up")) {
+                    if (message.preparedPlan == null && message.preparedDraft?.isNotBlank() != true) Button(
+                        onClick = { onPrepare(proposalId) },
+                        enabled = !message.isProposalPreparing,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            if (message.isProposalPreparing) "Préparation…" else when (type) {
+                                "task_breakdown" -> "Préparer les étapes"
+                                "calendar_agenda_prep" -> "Préparer le rendez-vous"
+                                else -> "Préparer une réponse"
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                if (type == "task_breakdown" && message.preparedPlan != null &&
+                    message.agentProposalStatus == "awaiting_confirmation") {
+                    Button(
+                        onClick = { onConfirm(proposalId) },
+                        enabled = message.canConfirmAgentProposal && !message.isProposalConfirming,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            if (message.isProposalConfirming) "Confirmation…" else "Ajouter ces tâches",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                // Palier 1 + T8b : aperçu relu puis création ou déplacement explicite.
+                if (type == "calendar_agenda_prep" &&
+                    message.agentProposalStatus == "awaiting_confirmation") {
+                    if (preparedCalendarEvent != null) {
+                        val isMove = preparedCalendarEvent.reschedule_event_id != null
+                        HorizontalDivider()
+                        Text(
+                            (if (isMove) "Déplacement relu : « " else "Événement relu : « ") +
+                                "${preparedCalendarEvent.summary} »",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            "${TaskDeadlineCodec.display(preparedCalendarEvent.start)} → " +
+                                "${TaskDeadlineCodec.display(preparedCalendarEvent.end)}",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        Button(
+                            onClick = { onConfirmCalendarEvent(proposalId) },
+                            enabled = message.canConfirmAgentProposal && !message.isProposalConfirming,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                if (message.isProposalConfirming) "Confirmation…"
+                                else if (isMove) "Déplacer l’événement" else "Créer l’événement",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    } else if (message.preparedPlan == null) {
+                        // T8b : suggestion issue d'un changement d'agenda = déplacement
+                        // de l'événement existant (event_id), sinon création.
+                        val rescheduleId = args.proposalText("event_id")?.takeIf { it.isNotBlank() }
+                        Button(
+                            onClick = { onEventForm(proposalId, subject.orEmpty(), rescheduleId) },
+                            enabled = !message.isProposalPreparing,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                if (rescheduleId != null) "Déplacer le rendez-vous" else "Renseigner la date",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+                // Confirms exécutables : e-mail → brouillon Gmail (jamais d'envoi),
+                // promesse → « c'est fait » clôt le suivi, routine → activation
+                // après simulation. Les autres types restent consultatifs.
+                if (type == "email_follow_up" && message.preparedDraft?.isNotBlank() == true &&
+                    message.agentProposalStatus == "awaiting_confirmation") {
+                    Button(
+                        onClick = { onConfirm(proposalId) },
+                        enabled = message.canConfirmAgentProposal && !message.isProposalConfirming,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            if (message.isProposalConfirming) "Confirmation…" else "Créer le brouillon",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                if (type == "commitment_follow_up" &&
+                    message.agentProposalStatus == "awaiting_confirmation") {
+                    Button(
+                        onClick = { onConfirm(proposalId) },
+                        enabled = message.canConfirmAgentProposal && !message.isProposalConfirming,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            if (message.isProposalConfirming) "Confirmation…" else "C’est fait",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                if (type == "skill_preview" &&
+                    message.agentProposalStatus == "awaiting_confirmation") {
+                    Button(
+                        onClick = { onConfirm(proposalId) },
+                        enabled = message.canConfirmAgentProposal && !message.isProposalConfirming,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            if (message.isProposalConfirming) "Confirmation…" else "Activer la routine",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                if (message.agentProposalStatus == "awaiting_confirmation") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        TextButton(
+                            onClick = { onSnooze(proposalId, 60) },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Reporter 1 h", maxLines = 1) }
+                        TextButton(
+                            onClick = { onDismiss(proposalId) },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Ignorer", maxLines = 1) }
+                    }
+                }
+            }
+            if (message.agentProposalStatus == "awaiting_confirmation") {
+                if (proposalId in feedbackRecorded) {
+                    Text("Merci, ton retour aidera à mieux classer les prochaines propositions.",
+                        style = MaterialTheme.typography.bodySmall)
+                } else {
+                    Text("Cette suggestion est-elle pertinente ?", style = MaterialTheme.typography.labelMedium)
+                    // Grille uniforme : deux colonnes à parts égales, libellés
+                    // entiers (retour à la ligne entre mots si besoin).
+                    listOf(
+                        "useful" to "Utile",
+                        "too_early" to "Trop tôt",
+                        "irrelevant" to "Pas pertinent",
+                        "already_done" to "Déjà fait",
+                        "wrong_source" to "Mauvaise source",
+                        "wrong_urgency" to "Urgence incorrecte"
+                    ).chunked(2).forEach { row ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            row.forEach { (key, label) ->
+                                TextButton(
+                                    onClick = { onFeedback(proposalId, key) },
+                                    enabled = feedbackPending != proposalId,
+                                    modifier = Modifier.weight(1f)
+                                ) { Text(label, maxLines = 2) }
+                            }
+                            if (row.size == 1) Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+            if (type == "task_breakdown" && message.preparedPlan != null &&
+                message.agentProposalStatus == "awaiting_confirmation" && !message.canConfirmAgentProposal) {
+                Text(
+                    taskConfirmBlockedReason(mcpActionsEnabled, cloudAgentEnabled, taskRemindersEnabled)
+                        ?: "Confirmation indisponible.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            }
+            if (type == "calendar_agenda_prep" && preparedCalendarEvent != null &&
+                message.agentProposalStatus == "awaiting_confirmation" && !message.canConfirmAgentProposal) {
+                Text(
+                    calendarConfirmBlockedReason(mcpActionsEnabled, cloudAgentEnabled, calendarPreparationEnabled)
+                        ?: "Confirmation indisponible.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            }
+            if (type in setOf("email_follow_up", "commitment_follow_up", "skill_preview") &&
+                message.agentProposalStatus == "awaiting_confirmation" && !message.canConfirmAgentProposal) {
+                Text(
+                    if (!cloudAgentEnabled) "Agent cloud en pause : réactive-le pour confirmer."
+                    else if (!mcpActionsEnabled) "Actions désactivées côté serveur : mets " +
+                        "AGENT_MCP_ACTIONS_ENABLED=true puis redémarre l’API."
+                    else "Confirmation indisponible.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            }
+        }
+    }
+}
+
+/** Action primaire de la barre compacte (E1) : libellé, état, geste. */
+private class InlineProposalAction(
+    val label: String,
+    val enabled: Boolean,
+    val onClick: () -> Unit
+)
+
+/**
+ * E1 — proposition en conversation : bulle parlée (texte déterministe du
+ * type + args, jamais inventé) + barre de décision compacte (primaire,
+ * Plus tard, Non). La carte complète (options, feedback, brouillon,
+ * formulaire agenda) n'apparaît qu'en détail. Contrat serveur inchangé :
+ * la phrase est consultative, seuls les boutons tranchent.
+ */
+@Composable
+internal fun AgentProposalInline(
+    message: AxonysChatMessage,
+    accent: Color,
+    onPrepare: (String) -> Unit,
+    onConfirm: (String) -> Unit,
+    onConfirmCalendarEvent: (String) -> Unit,
+    preparedCalendarEvent: PrepareCalendarEventResponse?,
+    onSnooze: (String, Int) -> Unit,
+    onDismiss: (String) -> Unit,
+    onEventForm: (String, String, String?) -> Unit,
+    onToggleDetail: () -> Unit
+) {
+    val proposalId = message.agentProposalId ?: return
+    val type = message.agentProposalType.orEmpty()
+    val args = message.agentProposalArguments
+    val primary = primaryInlineAction(
+        message = message,
+        type = type,
+        args = args,
+        preparedCalendarEvent = preparedCalendarEvent,
+        onPrepare = onPrepare,
+        onConfirm = onConfirm,
+        onConfirmCalendarEvent = onConfirmCalendarEvent,
+        onEventForm = onEventForm
+    )
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Box(
+            modifier = Modifier.fillMaxWidth(),
+            contentAlignment = Alignment.CenterStart
+        ) {
+            Box(
+                modifier = Modifier
+                    .widthIn(max = 340.dp)
+                    .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                    .background(
+                        color = MaterialTheme.colorScheme.surface,
+                        shape = RoundedCornerShape(12.dp)
+                    )
+            ) {
+                Text(
+                    text = proposalSpokenText(type, args),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
+                )
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (primary != null) {
+                Button(
+                    onClick = primary.onClick,
+                    enabled = primary.enabled,
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Text(primary.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            TextButton(
+                onClick = { onSnooze(proposalId, 60) },
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+            ) { Text("Plus tard", maxLines = 1) }
+            TextButton(
+                onClick = { onDismiss(proposalId) },
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+            ) { Text("Non", maxLines = 1) }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = message.agentProposalExpiresAt
+                    ?.let { "Expire ${TaskDeadlineCodec.display(it)}" }
+                    .orEmpty(),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            TextButton(onClick = onToggleDetail, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                Text("Détail", style = MaterialTheme.typography.labelMedium)
+            }
+        }
+    }
+}
+
+/** Primaire de la barre compacte, en miroir exact des chemins de la carte. */
+private fun primaryInlineAction(
+    message: AxonysChatMessage,
+    type: String,
+    args: Map<String, Any?>,
+    preparedCalendarEvent: PrepareCalendarEventResponse?,
+    onPrepare: (String) -> Unit,
+    onConfirm: (String) -> Unit,
+    onConfirmCalendarEvent: (String) -> Unit,
+    onEventForm: (String, String, String?) -> Unit
+): InlineProposalAction? {
+    val id = message.agentProposalId ?: return null
+    val confirmEnabled = message.canConfirmAgentProposal && !message.isProposalConfirming
+    val preparedDraft = message.preparedDraft?.takeIf { it.isNotBlank() }
+    return when {
+        type == "calendar_agenda_prep" && preparedCalendarEvent != null ->
+            InlineProposalAction(
+                label = if (preparedCalendarEvent.reschedule_event_id != null) {
+                    "Déplacer l’événement"
+                } else {
+                    "Créer l’événement"
+                },
+                enabled = confirmEnabled
+            ) { onConfirmCalendarEvent(id) }
+
+        type == "calendar_agenda_prep" -> {
+            val subject = (args.proposalText("task_title") ?: args.proposalText("event_title")
+                ?: args.proposalText("subject"))
+                ?.takeIf { it.isNotBlank() }.orEmpty()
+            val rescheduleId = args.proposalText("event_id")?.takeIf { it.isNotBlank() }
+            InlineProposalAction(
+                label = if (rescheduleId != null) "Déplacer le rendez-vous" else "Renseigner la date",
+                enabled = !message.isProposalPreparing
+            ) { onEventForm(id, subject, rescheduleId) }
+        }
+
+        type == "task_breakdown" && message.preparedPlan != null ->
+            InlineProposalAction("Ajouter ces tâches", confirmEnabled) { onConfirm(id) }
+
+        type == "email_follow_up" && preparedDraft != null ->
+            InlineProposalAction("Créer le brouillon", confirmEnabled) { onConfirm(id) }
+
+        type == "commitment_follow_up" ->
+            InlineProposalAction("C’est fait", confirmEnabled) { onConfirm(id) }
+
+        type == "skill_preview" ->
+            InlineProposalAction("Activer la routine", confirmEnabled) { onConfirm(id) }
+
+        type in setOf("task_breakdown", "email_follow_up") ->
+            InlineProposalAction(
+                label = if (type == "task_breakdown") "Préparer les étapes" else "Préparer une réponse",
+                enabled = !message.isProposalPreparing
+            ) { onPrepare(id) }
+
+        // Types consultatifs : pas de primaire, la barre reste
+        // Plus tard / Non / Détail (« ignorer » ne déclenle rien).
+        else -> null
+    }
+}
+
+/**
+ * E1 — décision tranchée : une ligne honnête (« fait », « refusé »…) au
+ * lieu d'une carte complète. Tap = détail (résultat, annulation si
+ * réversible, options) ; l'historique complet vit dans l'écran Décisions.
+ */
+@Composable
+internal fun AgentProposalReceipt(
+    message: AxonysChatMessage,
+    onClick: () -> Unit,
+    onUndo: (String) -> Unit
+) {
+    val proposalId = message.agentProposalId ?: return
+    val type = message.agentProposalType.orEmpty()
+    val args = message.agentProposalArguments
+    val status = message.agentProposalStatus.orEmpty()
+    val canUndo = (status == "completed"
+        || ((type == "commitment_follow_up" || type == "skill_preview") && status == "accepted"))
+        && (message.agentProposalReversible
+            ?: (type == "task_breakdown" || type == "day_replan" || type == "commitment_follow_up"
+                || type == "routine_tuning" || type == "skill_preview" || type == "email_follow_up"))
+
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                text = proposalReceiptText(type, args, status, message.agentProposalResultSummary),
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (canUndo) {
+                TextButton(
+                    onClick = { onUndo(proposalId) },
+                    enabled = !message.isProposalConfirming,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                ) { Text("Annuler", style = MaterialTheme.typography.labelMedium) }
+            }
+        }
+    }
+}
+
+/** Décision compacte : le contenu reste conversationnel, seuls les gestes
+ * natifs sont persistants sous le message. Le contrat de proposition ne change pas. */
+@Composable
+internal fun AgentProposalChatCard(
+    message: AxonysChatMessage,
+    accent: Color,
+    onPrepare: (String) -> Unit,
+    onRegenerate: (String) -> Unit = {},
+    onConfirm: (String) -> Unit,
+    mcpActionsEnabled: Boolean = false,
+    cloudAgentEnabled: Boolean = false,
+    taskRemindersEnabled: Boolean = false,
+    calendarPreparationEnabled: Boolean = false,
+    onDismiss: (String) -> Unit,
+    onSnooze: (String, Int) -> Unit,
+    onFeedback: (String, String) -> Unit,
+    feedbackPending: String?,
+    feedbackRecorded: Set<String>,
+    onUndo: (String) -> Unit = {},
+    preparedCalendarEvent: PrepareCalendarEventResponse? = null,
+    onEventForm: (String, String, String?) -> Unit = { _, _, _ -> },
+    onConfirmCalendarEvent: (String) -> Unit = {}
+) {
+    val proposalId = message.agentProposalId ?: return
+    val type = message.agentProposalType.orEmpty()
+    val args = message.agentProposalArguments
+    val title = proposalDisplayTitle(type, args)
+    val reason = args.proposalText("reason")?.takeIf { it.isNotBlank() }
+    val pending = message.agentProposalStatus == "awaiting_confirmation"
+    val confirmableType = type in setOf(
+        "task_breakdown", "calendar_agenda_prep", "email_follow_up",
+        "commitment_follow_up", "skill_preview", "routine_tuning"
+    )
+    val confirmEnabled = message.canConfirmAgentProposal && !message.isProposalConfirming
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 5.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Text(
+            text = if (pending) "J’ai repéré « $title ». Je te propose de le faire${reason?.let { " parce que $it" } ?: ""}." else "« $title »",
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.fillMaxWidth()
+        )
+        if (!pending) {
+            Text(
+                text = when (message.agentProposalStatus) {
+                    "accepted" -> "Confirmé · exécution en cours"
+                    "completed" -> "Fait ✓"
+                    "rejected" -> "Refusé"
+                    "dismissed" -> "Ignoré"
+                    "undone" -> "Annulé"
+                    "failed" -> message.agentProposalResultSummary ?: "Échec"
+                    "expired" -> "Expiré"
+                    else -> "Statut inconnu"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        if (pending) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (confirmableType) {
+                    Button(
+                        onClick = { onConfirm(proposalId) },
+                        enabled = confirmEnabled,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                    ) { Text("Faire ✓") }
+                }
+                OutlinedButton(
+                    onClick = { onSnooze(proposalId, 60) },
+                    enabled = !message.isProposalConfirming,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                ) { Text("Plus tard") }
+                TextButton(
+                    onClick = { onDismiss(proposalId) },
+                    enabled = !message.isProposalConfirming,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                ) { Text("Non") }
+            }
+            if (confirmableType && !message.canConfirmAgentProposal) {
+                val blocked = when (type) {
+                    "task_breakdown" ->
+                        taskConfirmBlockedReason(mcpActionsEnabled, cloudAgentEnabled, taskRemindersEnabled)
+                    "calendar_agenda_prep" -> calendarConfirmBlockedReason(
+                        mcpActionsEnabled, cloudAgentEnabled, calendarPreparationEnabled)
+                    else -> when {
+                        !cloudAgentEnabled -> "Agent cloud en pause : réactive-le pour confirmer."
+                        !mcpActionsEnabled -> "Actions désactivées côté serveur : mets " +
+                            "AGENT_MCP_ACTIONS_ENABLED=true puis redémarre l’API."
+                        else -> "Confirmation indisponible."
+                    }
+                }
+                Text(
+                    blocked ?: "Confirmation indisponible.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun AxonysInputCapsule(
+    input: String,
+    onInputChange: (String) -> Unit,
+    selectedImageUri: Uri?,
+    onRemoveImage: () -> Unit,
+    onSend: () -> Unit,
+    isLoading: Boolean,
+    threadColor: Color,
+    currentThreadId: String,
+    onPickImage: () -> Unit,
+    onMicClick: () -> Unit,
+    isAutoReadEnabled: Boolean,
+    onAutoReadToggle: (Boolean) -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+    ) {
+        Column(modifier = Modifier.padding(8.dp)) {
+            AnimatedVisibility(
+                visible = selectedImageUri != null,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
+            ) {
+                Box(modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp).size(90.dp)) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                    ) {
+                        AsyncImage(
+                            model = ImageRequest.Builder(LocalContext.current)
+                                .data(selectedImageUri)
+                                .crossfade(true)
+                                .build(),
+                            contentDescription = "Aperçu image",
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Crop
+                        )
+                    }
+                    IconButton(
+                        onClick = onRemoveImage,
+                        modifier = Modifier.align(Alignment.TopEnd).offset(x = 6.dp, y = (-6).dp).size(20.dp).background(MaterialTheme.colorScheme.error, CircleShape)
+                    ) {
+                        Icon(Icons.Default.Close, contentDescription = "Supprimer", tint = Color.White, modifier = Modifier.size(14.dp))
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                var showTools by remember { mutableStateOf(false) }
+                IconButton(
+                    onClick = { showTools = !showTools },
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        imageVector = if (showTools) Icons.Default.Close else Icons.Default.Add,
+                        contentDescription = "Outils",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+
+                AnimatedVisibility(
+                    visible = showTools,
+                    enter = fadeIn() + expandHorizontally(),
+                    exit = fadeOut() + shrinkHorizontally()
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        IconButton(
+                            onClick = {
+                                showTools = false
+                                onPickImage()
+                            },
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Box {
+                                Icon(Icons.Default.Image, contentDescription = "Image", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                                if (selectedImageUri != null) {
+                                    Surface(
+                                        modifier = Modifier.size(6.dp).align(Alignment.TopEnd),
+                                        shape = CircleShape,
+                                        color = Color(0xFF10B981)
+                                    ) {}
+                                }
+                            }
+                        }
+                        IconButton(
+                            onClick = { showTools = false; onMicClick() },
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(Icons.Default.Mic, contentDescription = "Vocal", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                        }
+                        IconButton(
+                            onClick = { onAutoReadToggle(!isAutoReadEnabled) },
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isAutoReadEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
+                                contentDescription = "Auto-read",
+                                tint = if (isAutoReadEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(4.dp))
+                    }
+                }
+
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = onInputChange,
+                    modifier = Modifier.weight(1f),
+                    placeholder = {
+                        Text(
+                            if (currentThreadId == "main") "Poser une question ou assigner une tâche…"
+                            else "Message dans ${currentThreadId.replace("_", " ")}…",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                        )
+                    },
+                    shape = RoundedCornerShape(8.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = Color.Transparent,
+                        unfocusedContainerColor = Color.Transparent,
+                        unfocusedBorderColor = Color.Transparent,
+                        focusedBorderColor = Color.Transparent
+                    ),
+                    maxLines = 6,
+                    trailingIcon = {
+                        val canSend = input.isNotBlank() && !isLoading
+                        Surface(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clickable(enabled = canSend) { onSend() },
+                            shape = RoundedCornerShape(6.dp),
+                            color = if (canSend) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.Send,
+                                    contentDescription = "Envoyer",
+                                    tint = if (canSend) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Barre d'action avec annulation (Undo) dans l'esprit Dots / Grok Bot :
+ * notification compacte, non bloquante, avec compte à rebours discret et
+ * action d'annulation immédiate.
+ */
+@Composable
+fun AxonysUndoBar(
+    actionTitle: String,
+    onUndo: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = AxonysSpacing.md, vertical = AxonysSpacing.xs),
+        shape = RoundedCornerShape(AxonysRadii.button),
+        // Thème courant (pas de zinc codé : cassé en clair avant).
+        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = AxonysSpacing.md, vertical = AxonysSpacing.xs),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .background(AxonysColors.Emerald, CircleShape)
+                )
+                Text(
+                    text = actionTitle,
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            TextButton(
+                onClick = onUndo,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                modifier = Modifier.height(28.dp)
+            ) {
+                Text(
+                    text = "ANNULER",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    color = AxonysColors.Emerald
+                )
+            }
+        }
+    }
+}

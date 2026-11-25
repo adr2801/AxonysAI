@@ -12,6 +12,6 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "AxonysAndroidApp"
+rootProject.name = "AxonysAI"
 include(":app")
-include(":desktop")
+include(":axonys-xr")

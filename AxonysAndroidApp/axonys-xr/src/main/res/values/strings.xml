@@ -1,0 +1,11 @@
+<resources>
+    <string name="app_name">Axonys XR</string>
+    <string name="hello_ai_glasses">Hello, Display Glasses!</string>
+    <string name="launch">Launch</string>
+    <string name="status_prefix">Status:</string>
+    <string name="status_connected">Connected</string>
+    <string name="status_disconnected">Disconnected</string>
+    <string name="unsupported_android_version">This version of Android is not supported</string>
+    <string name="close">Close</string>
+    <string name="talk">Talk</string>
+</resources>

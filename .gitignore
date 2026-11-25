@@ -1,57 +1,35 @@
-# Python
+# Android et Gradle
+**/.gradle/
+**/.kotlin/
+**/build/
+**/release/
+**/local.properties
+**/secrets.properties
+**/.idea/
+*.iml
+*.apk
+*.aab
+**/.env
+**/.env.*
+**/.venv/
+**/venv/
+**/.pytest_cache/
+**/.vscode/
+AxonysAndroidApp/home/
+
+# Secrets de configuration Android/Firebase
+google-services.json
+*firebase-adminsdk*.json
+backend/*.json
+
+# Configuration locale des outils
+/.opencode/
+/.gradle/
+/.venv/
+/.agents/
+/.aws/
+/.codex/
+/AGENTS.md
+/JOURNAL.md
 __pycache__/
 *.py[cod]
-*$py.class
-*.so
-.Python
-env/
-build/
-develop-eggs/
-dist/
-downloads/
-eggs/
-.eggs/
-lib/
-lib64/
-parts/
-sdist/
-var/
-wheels/
-share/python-wheels/
-*.egg-info/
-.installed.cfg
-*.egg
-
-# Virtual environments
-venv/
-.venv/
-ENV/
-env.bak/
-venv.bak/
-
-# Environment variables
-.env
-.env.local
-
-# IDEs
-.idea/
-.vscode/
-*.swp
-*.swo
-
-# Jarvis Backend (les fichiers de données sont versionnés pour Hugging Face)
-
-# Android
-CortexAndroidApp/local.properties
-CortexAndroidApp/.idea/
-CortexAndroidApp/.gradle/
-CortexAndroidApp/build/
-CortexAndroidApp/app/build/
-*.apk
-*.aab
-
-AxonysAndroidApp/.gradle/
-AxonysAndroidApp/build/
-AxonysAndroidApp/app/build/
-*.apk
-*.aab

@@ -15,7 +15,8 @@ class VoiceAssistant(
     private val context: Context, 
     private val onSpeakStatusChanged: (Boolean) -> Unit = {},
     private val onListeningStatusChanged: (Boolean) -> Unit = {},
-    private val onResult: (String) -> Unit
+    private val onResult: (String) -> Unit,
+    private val onPartialResult: (String) -> Unit = {}
 ) : RecognitionListener {
 
     private var speechRecognizer: SpeechRecognizer? = null
@@ -54,15 +55,11 @@ class VoiceAssistant(
         speechRecognizer?.startListening(intent)
     }
 
-    fun stopListening() {
-        speechRecognizer?.stopListening()
-    }
-
     fun speak(text: String) {
         if (isTtsReady) {
             val params = Bundle()
-            params.putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, "jarvis_speech")
-            textToSpeech?.speak(text, TextToSpeech.QUEUE_FLUSH, params, "jarvis_speech")
+            params.putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, "axonys_speech")
+            textToSpeech?.speak(text, TextToSpeech.QUEUE_FLUSH, params, "axonys_speech")
         }
     }
 
@@ -106,6 +103,11 @@ class VoiceAssistant(
         }
     }
 
-    override fun onPartialResults(partialResults: Bundle?) {}
+    override fun onPartialResults(partialResults: Bundle?) {
+        val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+        if (!matches.isNullOrEmpty()) {
+            onPartialResult(matches[0])
+        }
+    }
     override fun onEvent(eventType: Int, params: Bundle?) {}
 }

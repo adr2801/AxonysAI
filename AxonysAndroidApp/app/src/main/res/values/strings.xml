@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Axonys AI</string>
+
+    <!-- Cloud agent consent -->
+    <string name="agent_cloud_consent_title">Agent cloud Axonys</string>
+    <string name="agent_cloud_consent_summary">Axonys analyse tes tâches, ton agenda et tes e-mails autorisés pour te proposer des rappels et suggestions, même quand l\'application est fermée.</string>
+    <string name="agent_cloud_enable">Activer l\'agent cloud</string>
+    <string name="agent_cloud_disable">Mettre l\'agent en pause</string>
+    <string name="agent_cloud_paused">Agent cloud en pause</string>
+
+    <!-- Scenarios -->
+    <string name="scenario_morning_briefing">Morning Briefing</string>
+    <string name="scenario_morning_briefing_desc">Résumé de ta journée à l\'heure choisie</string>
+    <string name="scenario_task_due">Rappels des échéances</string>
+    <string name="scenario_task_due_desc">Rappel avant l\'échéance de tes tâches</string>
+    <string name="scenario_calendar_prep">Préparation de l\'agenda</string>
+    <string name="scenario_calendar_prep_desc">Préparation avant tes rendez-vous Google</string>
+    <string name="scenario_calendar_prep_requires_workspace">Nécessite une connexion Workspace cloud</string>
+
+    <!-- Quiet hours -->
+    <string name="quiet_hours_title">Horaires silencieux</string>
+    <string name="quiet_hours_desc">Aucune notification durant cette plage horaire</string>
+    <string name="quiet_hours_clear">Retirer les horaires silencieux</string>
+
+    <!-- Notifications -->
+    <string name="notification_channel_agent">Axonys Cloud Agent</string>
+    <string name="notification_channel_briefing">Briefings Axonys</string>
+    <string name="notification_push_enable">Recevoir les notifications push</string>
+    <string name="notification_push_disable">Désactiver les notifications push de cet appareil</string>
+    <string name="notification_push_disabled_hint">Les propositions restent consultables dans l\'application.</string>
+    <string name="notification_lock_screen_text">Nouveau message de ton agent</string>
+
+    <!-- Push token -->
+    <string name="push_token_registered">Notifications push activées</string>
+    <string name="push_token_unregistered">Notifications push désactivées pour cet appareil</string>
+
+    <!-- Workspace connection / OAuth -->
+    <string name="workspace_connect_title">Compte Google Workspace</string>
+    <string name="workspace_connect_action">Autoriser Workspace pour l\'agent cloud</string>
+    <string name="workspace_disconnect_action">Révoquer l\'accès Workspace cloud</string>
+    <string name="workspace_connected_label">Workspace cloud connecté</string>
+    <string name="workspace_disconnected_label">Workspace cloud non connecté</string>
+    <string name="workspace_scopes_info">Accès en lecture seule à Gmail et Google Calendar. Axonys ne modifie, n\'envoie et ne supprime aucun e-mail ni événement.</string>
+    <string name="workspace_revoke_confirm_title">Révoquer l\'accès Workspace ?</string>
+    <string name="workspace_revoke_confirm_message">Les scénarios nécessitant Google (préparation d\'agenda, briefing enrichi) seront désactivés. Les données Workspace de l\'agent seront supprimées.</string>
+
+    <!-- Data management -->
+    <string name="agent_data_delete_title">Supprimer mes données cloud</string>
+    <string name="agent_data_delete_confirm">Supprimer définitivement tous les jobs, notifications, propositions et réglages de l\'agent cloud ? Cette action est irréversible.</string>
+    <string name="agent_data_deleted">Données de l\'agent cloud supprimées</string>
+
+    <!-- Daily limit -->
+    <string name="daily_limit_title">Limite quotidienne de notifications</string>
+    <string name="daily_limit_unlimited">Illimitée</string>
+
+    <!-- Briefing -->
+    <string name="briefing_time_label">Heure du briefing</string>
+    <string name="briefing_ready_title">Ton briefing Axonys est prêt</string>
+
+    <!-- Proposals -->
+    <string name="proposal_feedback_useful">Utile</string>
+    <string name="proposal_feedback_too_early">Trop tôt</string>
+    <string name="proposal_feedback_not_relevant">Pas pertinent</string>
+    <string name="proposal_feedback_already_done">Déjà fait</string>
+    <string name="proposal_feedback_wrong_source">Mauvaise source</string>
+    <string name="proposal_feedback_wrong_urgency">Mauvais niveau d\'urgence</string>
+    <string name="proposal_confirm_action">Confirmer</string>
+    <string name="proposal_dismiss_action">Ignorer</string>
+    <string name="proposal_snooze_action">Reporter</string>
+    <string name="proposal_prepare_action">Préparer</string>
+
+    <!-- Errors / status -->
+    <string name="error_identity_missing">Connexion requise pour utiliser l\'agent cloud</string>
+    <string name="error_network">Erreur de connexion réseau</string>
+    <string name="status_syncing">Synchronisation en cours…</string>
+</resources>

@@ -1,0 +1,602 @@
+package com.axonys.ai.ui.components
+
+import android.graphics.Color as AndroidColor
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.LightbulbCircle
+import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.axonys.ai.DreamCandidate
+import com.axonys.ai.DreamCompression
+import com.axonys.ai.DreamDiaryEntry
+import com.axonys.ai.DreamHypothesis
+import com.axonys.ai.DreamSettings
+import com.axonys.ai.MainViewModel
+import kotlinx.coroutines.launch
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun IdeasScreen(
+    viewModel: MainViewModel,
+    onNavigateToPage: (Int) -> Unit
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    // Trigger initial load
+    LaunchedEffect(Unit) {
+        viewModel.refreshDreamData()
+    }
+
+    // Pull-to-refresh state
+    val refreshing by remember { mutableStateOf(false) }
+    val lazyListState = rememberLazyListState()
+
+    // Compute badge counts
+    val candidatesCount = viewModel.dreamCandidates?.candidates?.size ?: 0
+    val patternsCount = viewModel.dreamCompressions?.compressions?.size ?: 0
+    val hypothesesCount = viewModel.dreamHypotheses?.hypotheses?.size ?: 0
+    val pendingHypotheses = viewModel.dreamHypotheses?.hypotheses?.count { it.status == "proposed" } ?: 0
+    val diaryCount = viewModel.dreamDiary?.entries?.size ?: 0
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        androidx.compose.foundation.lazy.LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            state = lazyListState
+        ) {
+            // ─── Header ───
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text(
+                            "Idées",
+                            style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            "Le rêve d'Axonys : simulations, patterns, hypothèses",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    // Refresh button
+                    IconButton(
+                        onClick = {
+                            scope.launch { viewModel.refreshDreamData(force = true) }
+                        },
+                        enabled = !refreshing
+                    ) {
+                        if (refreshing) {
+                            CircularProgressIndicator(modifier = Modifier.size(24.dp))
+                        } else {
+                            Icon(Icons.Filled.Sync, contentDescription = "Rafraîchir", tint = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                }
+            }
+
+            // ─── Section : Rêves — Candidats (Light) ───
+            item {
+                if (candidatesCount > 0) {
+                    SectionHeader(
+                        title = "Rêves — Candidats (Light)",
+                        subtitle = "$candidatesCount dry-runs prometteurs",
+                        icon = Icons.Filled.PlayCircle,
+                        accent = Color(0xFF8B5CF6) // violet
+                    )
+                }
+            }
+            items(viewModel.dreamCandidates?.candidates ?: emptyList()) { candidate ->
+                CandidateCard(
+                    candidate = candidate,
+                    onTest = { viewModel.testDreamHypothesis(candidate.id) }, // Note: candidates don't have test, but we can link to hypotheses
+                    onDismiss = { /* candidates are auto-cleaned by TTL */ }
+                )
+            }
+
+            // ─── Section : Rêves — Patterns (REM) ───
+            item {
+                if (patternsCount > 0) {
+                    SectionHeader(
+                        title = "Rêves — Patterns (REM)",
+                        subtitle = "$patternsCount compressions",
+                        icon = Icons.Filled.Info,
+                        accent = Color(0xFF06B6D4) // cyan
+                    )
+                }
+            }
+            items(viewModel.dreamCompressions?.compressions ?: emptyList()) { compression ->
+                CompressionCard(compression = compression)
+            }
+
+            // ─── Section : Idées — Hypothèses (Deep) ───
+            item {
+                if (hypothesesCount > 0) {
+                    SectionHeader(
+                        title = "Idées — Hypothèses (Deep)",
+                        subtitle = "$hypothesesCount hypothèses ($pendingHypotheses à décider)",
+                        icon = Icons.Filled.LightbulbCircle,
+                        accent = Color(0xFFF59E0B) // amber
+                    )
+                }
+            }
+            items(viewModel.dreamHypotheses?.hypotheses ?: emptyList()) { hypothesis ->
+                HypothesisCard(
+                    hypothesis = hypothesis,
+                    onTest = { viewModel.testDreamHypothesis(hypothesis.id) },
+                    onAdopt = { viewModel.adoptDreamHypothesis(hypothesis.id) },
+                    onDismiss = { viewModel.dismissDreamHypothesis(hypothesis.id) }
+                )
+            }
+
+            // ─── Section : Dream Diary ───
+            item {
+                if (diaryCount > 0) {
+                    SectionHeader(
+                        title = "Dream Diary",
+                        subtitle = "$diaryCount entrées",
+                        icon = Icons.Filled.Edit,
+                        accent = Color(0xFF10B981) // emerald
+                    )
+                }
+            }
+            items(viewModel.dreamDiary?.entries ?: emptyList()) { entry ->
+                DiaryCard(entry = entry)
+            }
+
+            // ─── Empty state ───
+            item {
+                if (candidatesCount == 0 && patternsCount == 0 && hypothesesCount == 0 && diaryCount == 0) {
+                    EmptyIdeasState(onRefresh = { viewModel.refreshDreamData(force = true) })
+                }
+            }
+
+            // Spacer at bottom for navigation
+            item {
+                Spacer(modifier = Modifier.height(100.dp))
+            }
+        }
+
+        // Pull-to-refresh indicator
+        if (refreshing) {
+            LinearProgressIndicator(
+                modifier = Modifier.fillMaxWidth(),
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+    }
+}
+
+@Composable
+private fun SectionHeader(
+    title: String,
+    subtitle: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    accent: Color
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Surface(
+            shape = RoundedCornerShape(8.dp),
+            color = accent.copy(alpha = 0.12f),
+            modifier = Modifier.size(36.dp)
+        ) {
+            Icon(imageVector = icon, contentDescription = null, tint = accent, modifier = Modifier.size(20.dp))
+        }
+        Spacer(modifier = Modifier.width(12.dp))
+        Column {
+            Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun CandidateCard(
+    candidate: DreamCandidate,
+    onTest: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val accent = Color(0xFF8B5CF6)
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+        ),
+        shape = RoundedCornerShape(12.dp)
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column {
+                    Text(
+                        "Dry-run: ${candidate.job_type}",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = accent
+                    )
+                    Text(
+                        "Score: ${"%.2f".format(candidate.score["total"] ?: 0.0)} • Rang #${candidate.rank}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Badge(
+                    label = "Candidate",
+                    color = accent.copy(alpha = 0.15f),
+                    textColor = accent
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 12.dp),
+                horizontalArrangement = Arrangement.End
+            ) {
+                TextButton(onClick = onTest) {
+                    Text("Voir détails", color = accent)
+                    Icon(Icons.Filled.PlayCircle, contentDescription = null, tint = accent, modifier = Modifier.padding(start = 4.dp))
+                }
+                TextButton(onClick = onDismiss) {
+                    Text("Ignorer", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Icon(Icons.Filled.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 4.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompressionCard(compression: DreamCompression) {
+    val accent = Color(0xFF06B6D4)
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+        ),
+        shape = RoundedCornerShape(12.dp)
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column {
+                    Text(
+                        "Compression REM",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = accent
+                    )
+                    Text(
+                        "Fenêtre: ${compression.window_start?.substring(0, 10)} → ${compression.window_end?.substring(0, 10)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Badge(label = "Patterns", color = accent.copy(alpha = 0.15f), textColor = accent)
+            }
+
+            // Show key patterns
+            val compData = compression.compression
+            compData?.let { data ->
+                val patterns = (data["recurring_patterns"] as? List<*>)?.take(3)
+                val gaps = (data["skill_gaps"] as? List<*>)?.take(3)
+                val skills = (data["proposed_skills"] as? List<*>)?.take(2)
+
+                Column(modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 12.dp)) {
+                    patterns?.let { p ->
+                        p.forEach { pattern ->
+                            Row(modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
+                                Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp).padding(end = 8.dp))
+                                Text(pattern as String, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
+                    gaps?.let { g ->
+                        g.forEach { gap ->
+                            Row(modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
+                                Icon(Icons.Filled.LightbulbCircle, contentDescription = null, tint = Color(0xFFF59E0B), modifier = Modifier.size(16.dp).padding(end = 8.dp))
+                                Text(gap as String, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
+                    skills?.let { s ->
+                        s.forEach { skill ->
+                            Row(modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
+                                Icon(Icons.Filled.PlayCircle, contentDescription = null, tint = Color(0xFF8B5CF6), modifier = Modifier.size(16.dp).padding(end = 8.dp))
+                                val name = (skill as? Map<*, *>)?.get("name") as? String ?: ""
+                                Text(name, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HypothesisCard(
+    hypothesis: DreamHypothesis,
+    onTest: () -> Unit,
+    onAdopt: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val accent = Color(0xFFF59E0B)
+    val statusColor = when (hypothesis.status) {
+        "proposed" -> accent
+        "testing" -> Color(0xFF06B6D4)
+        "adopted" -> Color(0xFF10B981)
+        "dismissed" -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+        "expired" -> MaterialTheme.colorScheme.error
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+        ),
+        shape = RoundedCornerShape(12.dp)
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Badge(
+                            label = hypothesis.hypothesis_type.uppercase(),
+                            color = accent.copy(alpha = 0.15f),
+                            textColor = accent
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            hypothesis.title,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    Text(
+                        hypothesis.description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(top = 4.dp)
+                    ) {
+                        Badge(
+                            label = hypothesis.status,
+                            color = statusColor.copy(alpha = 0.15f),
+                            textColor = statusColor
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            "Coût: ~${hypothesis.estimated_cost_tokens?.let { "${it} tokens" } ?: "?"} • Valeur: ${hypothesis.estimated_value ?: "?"}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 12.dp),
+                horizontalArrangement = Arrangement.End
+            ) {
+                when (hypothesis.status) {
+                    "proposed" -> {
+                        TextButton(onClick = onTest) {
+                            Text("Tester", color = accent)
+                            Icon(Icons.Filled.PlayCircle, contentDescription = null, tint = accent, modifier = Modifier.padding(start = 4.dp))
+                        }
+                        TextButton(onClick = onAdopt) {
+                            Text("Adopter", color = Color(0xFF10B981))
+                            Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = Color(0xFF10B981), modifier = Modifier.padding(start = 4.dp))
+                        }
+                        TextButton(onClick = onDismiss) {
+                            Text("Ignorer", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Icon(Icons.Filled.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 4.dp))
+                        }
+                    }
+                    "testing" -> {
+                        TextButton(onClick = onAdopt) {
+                            Text("Adopter", color = Color(0xFF10B981))
+                            Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = Color(0xFF10B981), modifier = Modifier.padding(start = 4.dp))
+                        }
+                        TextButton(onClick = onDismiss) {
+                            Text("Ignorer", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    else -> {
+                        TextButton(onClick = onDismiss) {
+                            Text("Supprimer", color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiaryCard(entry: DreamDiaryEntry) {
+    val accent = Color(0xFF10B981)
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+        ),
+        shape = RoundedCornerShape(12.dp)
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Badge(
+                            label = entry.phase.uppercase(),
+                            color = accent.copy(alpha = 0.15f),
+                            textColor = accent
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            entry.dream_date,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    Text(
+                        "${entry.promoted_count} promus • ${entry.merged_count} fusionnés • ${entry.superseded_count} remplacés",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Badge(
+                    label = entry.phase,
+                    color = accent.copy(alpha = 0.15f),
+                    textColor = accent
+                )
+            }
+
+            // Markdown content preview
+            androidx.compose.foundation.text.BasicText(
+                text = androidx.compose.ui.text.AnnotatedString(entry.content_md.take(300) + if (entry.content_md.length > 300) "…" else ""),
+                style = androidx.compose.ui.text.TextStyle(
+                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 12.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun EmptyIdeasState(onRefresh: () -> Unit) {
+    val accent = MaterialTheme.colorScheme.primary
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Surface(
+            shape = RoundedCornerShape(50.dp),
+            color = accent.copy(alpha = 0.12f),
+            modifier = Modifier.size(80.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Filled.LightbulbCircle,
+                contentDescription = null,
+                tint = accent,
+                modifier = Modifier.size(40.dp)
+            )
+        }
+        Spacer(modifier = Modifier.height(16.dp))
+        Text(
+            "Aucune idée pour l'instant",
+            style = MaterialTheme.typography.headlineSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            "Le rêve d'Axonys tourne la nuit.\nLes candidats, patterns et hypothèses apparaîtront ici.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            lineHeight = 24.sp
+        )
+        Spacer(modifier = Modifier.height(24.dp))
+        FilledTonalButton(
+            onClick = onRefresh,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = accent.copy(alpha = 0.15f),
+                contentColor = accent
+            )
+        ) {
+            Row(modifier = Modifier.padding(horizontal = 16.dp)) {
+                Icon(Icons.Filled.Sync, contentDescription = null, tint = accent)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Rafraîchir", color = accent)
+            }
+        }
+    }
+}
+
+@Composable
+private fun Badge(
+    label: String,
+    color: Color,
+    textColor: Color
+) {
+    Surface(
+        shape = RoundedCornerShape(4.dp),
+        color = color,
+        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp).padding(horizontal = 8.dp, vertical = 2.dp)
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                fontWeight = FontWeight.Bold
+            ),
+            color = textColor,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+        )
+    }
+}

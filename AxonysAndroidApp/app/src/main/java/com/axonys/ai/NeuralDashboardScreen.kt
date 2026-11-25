@@ -1,0 +1,518 @@
+package com.axonys.ai
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.axonys.ai.ui.components.AxonysCard
+import com.axonys.ai.ui.components.AxonysDialog
+import com.axonys.ai.ui.components.AxonysEmptyState
+import com.axonys.ai.ui.components.AxonysRow
+import com.axonys.ai.ui.components.AxonysSection
+import com.axonys.ai.ui.components.AxonysSpacing
+import com.axonys.ai.ui.components.AxonysStatusChip
+import com.axonys.ai.ui.components.AxonysTone
+import com.axonys.ai.ui.components.proposalStatusLabel
+import com.axonys.ai.ui.components.proposalStatusTone
+import kotlinx.coroutines.delay
+import java.util.Calendar
+
+private val featureLabels = arrayOf(
+    "TIME_S", "TIME_C", "DAY_S", "DAY_C", "HOME", "WORK", "TRANSIT", "OTHER_LOC",
+    "SPEED", "NOTIF_1M", "NOTIF_5M", "NOTIF_15M", "NOTIF_COMPLEXITY", "XR_CONNECTED", "XR_BATTERY", "RESERVED_15",
+    "STATIONARY", "RESERVED_17", "CALENDAR_PROXIMITY", "LIGHT_LEVEL", "SCREEN_INTERACTIVE", "MUSIC_ACTIVE", "RESERVED_22", "BATTERY_VOLTAGE",
+    "RESERVED_24", "ACCEL_Z", "WIFI_CONNECTED", "BLUETOOTH_ENABLED", "CELLULAR_CONNECTED", "AIRPLANE_MODE", "NETWORK_BANDWIDTH", "MEMORY_USED",
+    "STORAGE_AVAILABLE", "BATTERY_TEMPERATURE", "RESERVED_34", "UPTIME_DAYS", "MAGNETOMETER_X", "MAGNETOMETER_Y", "MAGNETOMETER_Z", "GYROSCOPE_X",
+    "GYROSCOPE_Y", "GYROSCOPE_Z", "PRESSURE", "RESERVED_43", "RESERVED_44", "RESERVED_45", "FOREGROUND_APP_ID", "FOREGROUND_APP_USAGE",
+    "RESERVED_48", "RESERVED_49", "RESERVED_50", "MISSED_CALLS", "UNREAD_SMS", "RESERVED_53", "RESERVED_54", "RESERVED_55",
+    "ALARM_PROXIMITY", "RESERVED_57", "RESERVED_58", "RESERVED_59", "RESERVED_60", "LAST_ACTION_SUCCESS", "TIME_SINCE_AXONYS", "RESERVED_63"
+)
+
+@Composable
+fun NeuralDashboardScreen(
+    features: FloatArray,
+    viewModel: MainViewModel = viewModel(),
+    onNavigateToPage: (Int) -> Unit = {},
+    onOpenBriefing: () -> Unit = {}
+) {
+    var showHelp by remember { mutableStateOf(false) }
+    // Détails bruts repliés par défaut : un utilisateur n'a pas à lire 64
+    // valeurs de capteurs ; un résumé suffit, le reste est à la demande.
+    var showSignals by remember { mutableStateOf(false) }
+    val activeCount = features.count { Math.abs(it) > 0.05f }
+    val accentColor = if (MaterialTheme.colorScheme.background.luminance() > 0.5f) {
+        Color(0xFFB39DDB)
+    } else {
+        MaterialTheme.colorScheme.primary
+    }
+    val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+    val dateLabel = remember {
+        java.text.SimpleDateFormat("EEEE d MMMM", java.util.Locale.FRENCH)
+            .format(java.util.Date()).replaceFirstChar { it.uppercase() }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+        Column(modifier = Modifier.fillMaxSize().padding(24.dp).statusBarsPadding()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text(
+                        dayGreeting(hour),
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        dateLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        letterSpacing = 2.sp
+                    )
+                }
+
+                Row {
+                    IconButton(onClick = { viewModel.openOverlay(AxonysOverlay.SPOTLIGHT) }) {
+                        Icon(Icons.Default.Search, contentDescription = "Spotlight", tint = accentColor)
+                    }
+                    IconButton(onClick = { showHelp = true }) {
+                        Icon(Icons.Default.Info, contentDescription = "Help", tint = accentColor)
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(24.dp))
+
+            TodayCard(
+                viewModel = viewModel,
+                onNavigateToPage = onNavigateToPage,
+                onOpenBriefing = onOpenBriefing
+            )
+
+            ProjectStatusCard(viewModel)
+
+            Spacer(modifier = Modifier.height(24.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "$activeCount signaux actifs sur ${features.size}",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                TextButton(onClick = { showSignals = !showSignals }) {
+                    Text(if (showSignals) "Masquer" else "Détails techniques")
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+
+            // Grille des features : à la demande uniquement, avec assez de
+            // marge basse pour ne jamais finir sous la barre de navigation.
+            if (showSignals) {
+                LazyVerticalGrid(
+                    modifier = Modifier.weight(1f),
+                    columns = GridCells.Adaptive(minSize = 88.dp),
+                    contentPadding = PaddingValues(bottom = 96.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    itemsIndexed(features.toList()) { index, value ->
+                        FeatureNode(index, value)
+                    }
+                }
+            }
+        }
+
+        if (showHelp) {
+            AxonysDialog(
+                title = "Comment Axonys fonctionne ?",
+                message = "",
+                confirmLabel = "Compris",
+                onConfirm = { showHelp = false },
+                dismissLabel = "Fermer",
+                onDismiss = { showHelp = false },
+                messageContent = {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text(
+                            "Axonys utilise une architecture hybride unique :",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            "• Cerveau Local (MLP) : Un réseau de neurones de 115 000 paramètres qui analyse 64 capteurs (heure, lieu, mouvement, batterie...) toutes les 30 secondes directement sur votre téléphone.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        Text(
+                            "• Anticipation : Si le MLP détecte un contexte pertinent, il 'réveille' Axonys pour vérifier vos notifications ou proposer une action.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        Text(
+                            "• Intelligence Cloud (LLM) : Pour les tâches complexes, le MLP délègue la réflexion à un modèle de langage plus puissant dans le cloud.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        Text(
+                            "Cette approche garantit une réactivité instantanée et protège votre vie privée en filtrant les données localement.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun ProjectStatusCard(viewModel: MainViewModel) {
+    var query by remember { mutableStateOf("") }
+    val result = viewModel.projectStatus
+    AxonysCard {
+        AxonysSection(title = "Vue projet") {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it.take(80) },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    label = { Text("Projet ou sujet") },
+                    placeholder = { Text("Ex. lancement produit") },
+                    trailingIcon = {
+                        TextButton(onClick = { viewModel.loadProjectStatus(query) }, enabled = query.isNotBlank()) {
+                            Text("Chercher")
+                        }
+                    }
+                )
+                if (result != null) {
+                    ProjectStatusResults(result)
+                } else {
+                    Text("Relie tâches, mémoire, agenda, Gmail et Drive sur un même sujet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Résultats de la vue projet : synthèse chiffrée PUIS le contenu lié par
+ * source (tâches, mémoire, agenda, Gmail, Drive), lacunes en fin. Le serveur
+ * renvoie déjà des extraits bornés — jamais de corps complet ici.
+ * Données pures (capturable), séparées du champ de recherche.
+ */
+@Composable
+fun ProjectStatusResults(result: ProjectStatusResponse) {
+    val total = result.tasks.size + result.facts.size + result.calendar.size +
+        result.gmail.size + result.drive.size
+    Text(
+        if (total == 0) "Aucun élément trouvé dans les sources consultées."
+        else "$total éléments reliés à « ${result.query} »",
+        style = MaterialTheme.typography.bodyMedium
+    )
+    ProjectSourceSection("Tâches", result.tasks) { item ->
+        (projectItemText(item, "name") ?: "Sans titre") to
+            projectItemText(item, "due_at")
+    }
+    ProjectSourceSection("Mémoire", result.facts) { item ->
+        val title = projectItemText(item, "title") ?: "Sans titre"
+        title to projectItemText(item, "content")?.let(::clipProjectSnippet)
+    }
+    ProjectSourceSection("Agenda", result.calendar) { item ->
+        (projectItemText(item, "summary") ?: "Sans titre") to
+            projectItemText(item, "start")
+    }
+    ProjectSourceSection("Gmail", result.gmail) { item ->
+        val subject = projectItemText(item, "subject") ?: "Sans objet"
+        val from = projectItemText(item, "from")
+        val snippet = projectItemText(item, "snippet")?.let(::clipProjectSnippet)
+        subject to listOfNotNull(from, snippet)
+            .joinToString(" — ").takeIf { it.isNotEmpty() }
+    }
+    ProjectSourceSection("Drive", result.drive) { item ->
+        (projectItemText(item, "name") ?: "Sans nom") to
+            projectItemText(item, "mime_type")
+    }
+    result.gaps.take(3).forEach { gap ->
+        Text("Lacune : $gap", style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+/** Champ texte sûr d'une source (les valeurs non textuelles sont ignorées). */
+private fun projectItemText(item: Map<String, Any?>, key: String): String? =
+    (item[key] as? String)?.takeIf { it.isNotBlank() }
+
+/** Borne un extrait pour le sous-titre, façon snippets serveur (≤ 140). */
+private fun clipProjectSnippet(text: String): String =
+    if (text.length > 140) text.take(140) + "…" else text
+
+/**
+ * Une source de la vue projet : titre avec compteur puis le contenu lié
+ * ligne à ligne (le serveur renvoie déjà extraits bornés — pas de corps complet).
+ */
+@Composable
+private fun ProjectSourceSection(
+    title: String,
+    items: List<Map<String, Any?>>,
+    label: (Map<String, Any?>) -> Pair<String, String?>
+) {
+    if (items.isEmpty()) return
+    AxonysSection(title = title, count = items.size) {
+        Column(verticalArrangement = Arrangement.spacedBy(AxonysSpacing.xs)) {
+            items.forEach { item ->
+                val (headline, detail) = label(item)
+                AxonysRow(title = headline, subtitle = detail)
+            }
+        }
+    }
+}
+
+/**
+ * Phase D — « Aujourd'hui » en bento : briefing vedette, tuiles Décisions /
+ * Veilles / Urgente / Suivis agent. Chaque tuile mène à son écran ;
+ * vide = rassure. Données pures (capturable), calculées par TodayCard.
+ */
+@Composable
+fun BonjourBento(
+    briefingText: String,
+    urgentTasks: List<TaskItem>,
+    awaitingProposals: Int,
+    activeFollowUps: Int,
+    activeWatches: Int,
+    onOpenBriefing: () -> Unit,
+    onOpenPriorities: () -> Unit,
+    // F4c : les décisions vivent dans le fil Discussion, plus de boîte.
+    onOpenDecisions: () -> Unit,
+    onOpenAgent: () -> Unit,
+    onOpenSuivis: () -> Unit
+) {
+    val allCalm = briefingText.isBlank() && urgentTasks.isEmpty() && awaitingProposals == 0 &&
+        activeFollowUps == 0 && activeWatches == 0
+    AxonysSection(title = "Aujourd’hui") {
+        if (allCalm) {
+            AxonysCard {
+                AxonysEmptyState(
+                    title = "Rien d’urgent",
+                    subtitle = "Belle journée — Axonys veille."
+                )
+            }
+            return@AxonysSection
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(AxonysSpacing.sm)) {
+            // Vedette : le briefing, en grand, chip d'état.
+            AxonysCard(onClick = onOpenBriefing) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "Briefing",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            if (briefingText.isBlank()) "Pas encore arrivé — il vient le matin."
+                            else briefingText.take(140),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(AxonysSpacing.sm))
+                    AxonysStatusChip(
+                        text = if (briefingText.isBlank()) "En attente" else "Reçu",
+                        tone = if (briefingText.isBlank()) AxonysTone.Neutral else AxonysTone.Success
+                    )
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(AxonysSpacing.sm)) {
+                if (awaitingProposals > 0) {
+                    BentoTile(
+                        number = awaitingProposals.toString(),
+                        label = if (awaitingProposals == 1) "décision" else "décisions",
+                        tone = AxonysTone.Warning,
+                        onClick = onOpenDecisions,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                if (activeWatches > 0) {
+                    BentoTile(
+                        number = activeWatches.toString(),
+                        label = if (activeWatches == 1) "veille" else "veilles",
+                        tone = AxonysTone.Info,
+                        onClick = onOpenSuivis,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+            urgentTasks.firstOrNull()?.let { top ->
+                BentoTile(
+                    number = "${(top.score ?: 0.0).toInt()}%",
+                    label = top.name ?: "Sans titre",
+                    tone = if (top.urgency >= 8) AxonysTone.Error else AxonysTone.Neutral,
+                    onClick = onOpenPriorities,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            if (activeFollowUps > 0) {
+                AxonysRow(
+                    title = if (activeFollowUps == 1) "1 suivi en cours" else "$activeFollowUps suivis en cours",
+                    subtitle = "Pilotables en dialogue",
+                    onClick = onOpenAgent
+                )
+            }
+        }
+    }
+}
+
+/** Tuile bento : un chiffre, un libellé, une pastille de sens. */
+@Composable
+fun BentoTile(
+    number: String,
+    label: String,
+    tone: AxonysTone,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    AxonysCard(onClick = onClick, modifier = modifier) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    number,
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
+                Text(
+                    label,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            AxonysStatusChip(text = label, tone = tone)
+        }
+    }
+}
+
+/**
+ * Phase D — carte « Aujourd'hui » : calcule depuis le ViewModel, délègue
+ * le rendu au bento pur.
+ */
+@Composable
+private fun TodayCard(
+    viewModel: MainViewModel,
+    onNavigateToPage: (Int) -> Unit,
+    onOpenBriefing: () -> Unit
+) {
+    val briefingText = (viewModel.threadMessages["briefing"]?.lastOrNull { !it.isUser }?.text
+        as String?)?.trim().orEmpty()
+    val urgentTasks = viewModel.prioritizedTasks
+        .filter { it.status == "pending" }
+        .sortedWith(compareByDescending<TaskItem> { it.urgency }.thenByDescending { it.score ?: 0.0 })
+        .take(3)
+    val awaitingProposals = viewModel.agentProposals.count { it.status == "awaiting_confirmation" }
+    val activeFollowUps = viewModel.agentResponsibilities.count {
+        it.status == "active" || it.status == "waiting_for_user" || it.status == "planning"
+    }
+    val activeWatches = viewModel.webWatches.count { it.status == "active" }
+
+    BonjourBento(
+        briefingText = briefingText,
+        urgentTasks = urgentTasks,
+        awaitingProposals = awaitingProposals,
+        activeFollowUps = activeFollowUps,
+        activeWatches = activeWatches,
+        onOpenBriefing = onOpenBriefing,
+        onOpenPriorities = { onNavigateToPage(2) },
+        // F4c : décisions dans le fil Discussion (page 1).
+        onOpenDecisions = { onNavigateToPage(1) },
+        onOpenAgent = { onNavigateToPage(3) },
+        onOpenSuivis = { viewModel.openOverlay(AxonysOverlay.SUIVIS, segment = 1) }
+    )
+}
+
+@Composable
+fun FeatureNode(index: Int, value: Float) {
+    val name = featureLabels.getOrElse(index) { "FEATURE_$index" }
+    val isActive = Math.abs(value) > 0.05f
+    val accentColor = if (MaterialTheme.colorScheme.background.luminance() > 0.5f) {
+        Color(0xFFB39DDB)
+    } else {
+        MaterialTheme.colorScheme.primary
+    }
+    val color = if (isActive) accentColor else Color.Gray.copy(alpha = 0.2f)
+    
+    Surface(
+        modifier = Modifier
+            .aspectRatio(1f)
+            .clip(RoundedCornerShape(10.dp)),
+        color = if (isActive) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(0.5.dp, if (isActive) color.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+    ) {
+        Column(
+            modifier = Modifier.padding(2.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Text(
+                text = name,
+                fontSize = 8.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Monospace,
+                color = if (isActive) color else Color(0xFF9AA0B2),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center
+            )
+            Text(
+                text = String.format("%.2f", value),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Black,
+                fontFamily = FontFamily.Monospace,
+                color = if (isActive) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            
+            if (isActive) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.5f)
+                        .height(1.dp)
+                        .background(color.copy(alpha = 0.5f))
+                )
+            }
+        }
+    }
+}

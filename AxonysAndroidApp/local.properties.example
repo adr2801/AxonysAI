@@ -1,0 +1,3 @@
+# This file is machine-local and should NOT be committed.
+# Copy to local.properties and set your SDK path.
+sdk.dir=/path/to/your/Android/Sdk
