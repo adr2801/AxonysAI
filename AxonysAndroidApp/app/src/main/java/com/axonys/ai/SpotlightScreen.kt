@@ -51,8 +51,6 @@ fun SpotlightScreen(
     viewModel: MainViewModel,
     onDismiss: () -> Unit,
     onOpenPriorities: () -> Unit,
-    // F4c : les décisions vivent dans le fil (boîte supprimée), la recherche
-    // y renvoie au lieu d'ouvrir un overlay. Fil unique : plus de section Fils.
     onOpenChat: () -> Unit = {}
 ) {
     var query by remember { mutableStateOf("") }

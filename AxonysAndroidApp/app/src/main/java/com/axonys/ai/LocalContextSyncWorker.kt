@@ -1,34 +1,44 @@
 package com.axonys.ai
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.util.Log
 import androidx.core.content.edit
 import androidx.work.CoroutineWorker
-import androidx.work.NetworkType
 import androidx.work.WorkerParameters
-import com.google.gson.Gson
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.util.concurrent.TimeUnit
 
 /**
- * Relai du contexte OS local (calendrier téléphone) vers le backend cloud.
+ * Relai optionnel du contexte OS local (calendrier téléphone) vers le backend cloud.
  *
  * Lit les événements du calendrier local des 24 prochaines heures et les
  * envoie comme faits situationnels (source android_calendar) afin que
  * l'agent cloud puisse les exploiter sans dépendre de l'API Google Calendar.
  *
- * Ce worker ne nécessite PAS de compte Google connecté : il fonctionne en
- * mode local pur. Il s'arrête proprement si l'identité n'est pas disponible.
+ * L'opt-in « Réflexes locaux hors ligne » ne vaut pas consentement de partage
+ * cloud. Le relais exige donc un consentement cloud distinct et la permission
+ * Android ; sans les deux, le worker se termine sans lire ni transmettre.
  */
 class LocalContextSyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
-        val owner = AgentSettingsOutbox.owner(applicationContext)
-            ?: return@withContext Result.failure()
-
         try {
+            val prefs = PrefsManager.getEncryptedPrefs(applicationContext)
+            val hasCalendarPermission = applicationContext.checkSelfPermission(
+                Manifest.permission.READ_CALENDAR
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!LocalContextSync.canRelay(
+                    LocalContextSync.hasExplicitCloudConsent(applicationContext),
+                    hasCalendarPermission
+                )
+            ) return@withContext Result.success()
+
+            val owner = AgentSettingsOutbox.owner(applicationContext)
+                ?: return@withContext Result.failure()
+
             val identityToken = AuthManager.getFreshIdentityToken(applicationContext)
                 ?: return@withContext Result.failure()
 
@@ -44,7 +54,6 @@ class LocalContextSyncWorker(context: Context, params: WorkerParameters) : Corou
             repository.sendLocalCalendarEvents("Bearer $identityToken", events)
 
             // Marque la dernière sync pour l'affichage UI (mode local)
-            val prefs = com.axonys.ai.PrefsManager.getEncryptedPrefs(applicationContext)
             prefs.edit {
                 putLong("local_context_last_sync_$owner", System.currentTimeMillis())
                 putInt("local_context_last_count_$owner", events.size)
@@ -71,4 +80,14 @@ class LocalContextSyncWorker(context: Context, params: WorkerParameters) : Corou
 object LocalContextSync {
     const val WORK_NAME = "axonys_local_context_sync"
     const val INTERVAL_HOURS = 6L
+    private const val CLOUD_CONSENT_KEY_PREFIX = "local_calendar_cloud_consent_"
+
+    fun hasExplicitCloudConsent(context: Context): Boolean {
+        val owner = AgentSettingsOutbox.owner(context) ?: return false
+        return PrefsManager.getEncryptedPrefs(context)
+            .getBoolean(CLOUD_CONSENT_KEY_PREFIX + owner, false)
+    }
+
+    internal fun canRelay(explicitCloudConsent: Boolean, calendarPermissionGranted: Boolean): Boolean =
+        explicitCloudConsent && calendarPermissionGranted
 }

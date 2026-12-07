@@ -8,6 +8,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -48,6 +49,7 @@ import com.axonys.ai.ui.components.AxonysSection
 import com.axonys.ai.ui.components.AxonysSliderRow
 import com.axonys.ai.ui.components.AxonysSpacing
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -58,6 +60,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -70,7 +73,9 @@ fun PrioritizerScreen(
     onTaskDeadlineChange: (TaskItem, String?) -> Unit = { _, _ -> },
     onTaskDelete: (TaskItem) -> Unit = {},
     onTaskReminderChange: (TaskItem, Int) -> Unit = { _, _ -> },
-    onTaskRepeatChange: (TaskItem, String?) -> Unit = { _, _ -> }
+    onTaskRepeatChange: (TaskItem, String?) -> Unit = { _, _ -> },
+    focusedTaskId: Int? = null,
+    onFocusedTaskShown: (Int) -> Unit = {}
 ) {
     val accentColor = if (MaterialTheme.colorScheme.background.luminance() > 0.5f) {
         Color(0xFFB39DDB)
@@ -88,8 +93,23 @@ fun PrioritizerScreen(
     var duration by remember { mutableStateOf(5f) }
     var envy by remember { mutableStateOf(5f) }
     var energy by remember { mutableStateOf(5f) }
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    var highlightedTaskId by remember { mutableStateOf<Int?>(null) }
+
+    LaunchedEffect(focusedTaskId, tasks) {
+        val targetId = focusedTaskId ?: return@LaunchedEffect
+        val taskIndex = tasks.indexOfFirst { it.id == targetId }
+        if (taskIndex >= 0) {
+            listState.animateScrollToItem(taskIndex + 1)
+            highlightedTaskId = targetId
+            delay(2400)
+            if (highlightedTaskId == targetId) highlightedTaskId = null
+            onFocusedTaskShown(targetId)
+        }
+    }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize().padding(horizontal = AxonysSpacing.lg),
         verticalArrangement = Arrangement.spacedBy(AxonysSpacing.sm),
         contentPadding = PaddingValues(top = AxonysSpacing.lg, bottom = AxonysSpacing.xl)
@@ -211,7 +231,11 @@ fun PrioritizerScreen(
             }
         ) { _, task ->
             AnimatedVisibility(visible = true, enter = slideInVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
-                TaskCard(task, onTaskDeadlineChange, { onTaskComplete(task) }, { onTaskDelete(task) }, onTaskReminderChange, onTaskRepeatChange)
+                TaskCard(
+                    task, onTaskDeadlineChange, { onTaskComplete(task) }, { onTaskDelete(task) },
+                    onTaskReminderChange, onTaskRepeatChange,
+                    highlighted = task.id != null && task.id == highlightedTaskId
+                )
             }
         }
     }
@@ -224,7 +248,8 @@ fun TaskCard(
     onComplete: () -> Unit = {},
     onDelete: () -> Unit = {},
     onReminderChange: (TaskItem, Int) -> Unit = { _, _ -> },
-    onRepeatChange: (TaskItem, String?) -> Unit = { _, _ -> }
+    onRepeatChange: (TaskItem, String?) -> Unit = { _, _ -> },
+    highlighted: Boolean = false
 ) {
     val context = LocalContext.current
     val taskScore = task.score ?: 0.0
@@ -236,7 +261,12 @@ fun TaskCard(
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     com.axonys.ai.ui.components.AxonysCard(
-        modifier = Modifier.fillMaxWidth().padding(vertical = AxonysSpacing.xs)
+        modifier = Modifier.fillMaxWidth().padding(vertical = AxonysSpacing.xs).then(
+            if (highlighted) Modifier.border(
+                2.dp, MaterialTheme.colorScheme.primary,
+                RoundedCornerShape(AxonysRadii.card)
+            ) else Modifier
+        )
     ) {
         Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically) {
             Box(modifier = Modifier.fillMaxHeight().width(4.dp).background(accentColor))

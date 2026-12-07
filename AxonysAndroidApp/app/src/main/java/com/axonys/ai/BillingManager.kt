@@ -29,7 +29,7 @@ enum class AxonysProduct(val productId: String, val creditsPercent: Double? = nu
 class BillingManager(
     context: Context,
     private val onProductsUpdated: (List<ProductDetails>) -> Unit = {},
-    private val onPurchaseToken: (productId: String, token: String, silent: Boolean) -> Unit = { _, _, _ -> },
+    private val onPurchaseToken: (productIds: List<String>, token: String, silent: Boolean) -> Unit = { _, _, _ -> },
     private val onError: (String) -> Unit = {}
 ) : BillingClientStateListener {
     private val productsById = mutableMapOf<String, ProductDetails>()
@@ -175,7 +175,7 @@ class BillingManager(
 
     private fun handlePurchase(purchase: Purchase, silent: Boolean) {
         if (purchase.purchaseState != Purchase.PurchaseState.PURCHASED) return
-        purchase.products.forEach { onPurchaseToken(it, purchase.purchaseToken, silent) }
+        onPurchaseToken(purchase.products, purchase.purchaseToken, silent)
         // Les crédits sont des consommables : c'est consumeAsync qui les acquitte,
         // après validation serveur. Acquitter ici les rendrait définitivement
         // possédés même si la validation échoue (débit sans crédit, rachat bloqué,

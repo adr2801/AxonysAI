@@ -54,7 +54,8 @@ fun NeuralDashboardScreen(
     features: FloatArray,
     viewModel: MainViewModel = viewModel(),
     onNavigateToPage: (Int) -> Unit = {},
-    onOpenBriefing: () -> Unit = {}
+    onOpenBriefing: () -> Unit = {},
+    onOpenCalendarEvent: (LocalCalendarEvent) -> Unit = {}
 ) {
     var showHelp by remember { mutableStateOf(false) }
     // Détails bruts repliés par défaut : un utilisateur n'a pas à lire 64
@@ -100,9 +101,6 @@ fun NeuralDashboardScreen(
                 }
 
                 Row {
-                    IconButton(onClick = { viewModel.openOverlay(AxonysOverlay.SPOTLIGHT) }) {
-                        Icon(Icons.Default.Search, contentDescription = "Spotlight", tint = accentColor)
-                    }
                     IconButton(onClick = { showHelp = true }) {
                         Icon(Icons.Default.Info, contentDescription = "Help", tint = accentColor)
                     }
@@ -114,7 +112,8 @@ fun NeuralDashboardScreen(
             TodayCard(
                 viewModel = viewModel,
                 onNavigateToPage = onNavigateToPage,
-                onOpenBriefing = onOpenBriefing
+                onOpenBriefing = onOpenBriefing,
+                onOpenCalendarEvent = onOpenCalendarEvent
             )
 
             ProjectStatusCard(viewModel)
@@ -312,21 +311,37 @@ fun BonjourBento(
     activeFollowUps: Int,
     activeWatches: Int,
     onOpenBriefing: () -> Unit,
-    onOpenPriorities: () -> Unit,
+    onOpenPriorities: (String?) -> Unit,
     // F4c : les décisions vivent dans le fil Discussion, plus de boîte.
     onOpenDecisions: () -> Unit,
-    onOpenAgent: () -> Unit,
-    onOpenSuivis: () -> Unit
+    onOpenFollowUps: () -> Unit,
+    onOpenSuivis: () -> Unit,
+    upcomingEvent: LocalCalendarEvent? = null,
+    calendarReadState: LocalCalendarReadState = LocalCalendarReadState.NOT_ENABLED,
+    onOpenCalendarEvent: (LocalCalendarEvent) -> Unit = {},
+    proactiveStatus: String? = null,
+    onOpenAgentSettings: (() -> Unit)? = null
 ) {
     val allCalm = briefingText.isBlank() && urgentTasks.isEmpty() && awaitingProposals == 0 &&
-        activeFollowUps == 0 && activeWatches == 0
+        activeFollowUps == 0 && activeWatches == 0 && upcomingEvent == null &&
+        calendarReadState != LocalCalendarReadState.READING &&
+        calendarReadState != LocalCalendarReadState.UNAVAILABLE
     AxonysSection(title = "Aujourd’hui") {
         if (allCalm) {
-            AxonysCard {
-                AxonysEmptyState(
-                    title = "Rien d’urgent",
-                    subtitle = "Belle journée — Axonys veille."
-                )
+            Column(verticalArrangement = Arrangement.spacedBy(AxonysSpacing.sm)) {
+                AxonysCard {
+                    AxonysEmptyState(
+                        title = "Rien d’urgent",
+                        subtitle = "Rien ne demande ton attention pour le moment."
+                    )
+                }
+                proactiveStatus?.let {
+                    AxonysRow(
+                        title = "Activité proactive",
+                        subtitle = it,
+                        onClick = onOpenAgentSettings
+                    )
+                }
             }
             return@AxonysSection
         }
@@ -356,6 +371,34 @@ fun BonjourBento(
                     )
                 }
             }
+            upcomingEvent?.let { event ->
+                AxonysCard(onClick = { onOpenCalendarEvent(event) }) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            "Prochain rendez-vous · agenda de cet appareil",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            event.title,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            localCalendarEventTime(event.start),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+            if (calendarReadState == LocalCalendarReadState.READING) {
+                AxonysRow(title = "Lecture de l’agenda local…", subtitle = "Aucun événement n’est transmis.")
+            } else if (calendarReadState == LocalCalendarReadState.UNAVAILABLE) {
+                AxonysRow(title = "Agenda local indisponible", subtitle = "Aucune disponibilité n’est déduite.")
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(AxonysSpacing.sm)) {
                 if (awaitingProposals > 0) {
                     BentoTile(
@@ -381,7 +424,7 @@ fun BonjourBento(
                     number = "${(top.score ?: 0.0).toInt()}%",
                     label = top.name ?: "Sans titre",
                     tone = if (top.urgency >= 8) AxonysTone.Error else AxonysTone.Neutral,
-                    onClick = onOpenPriorities,
+                    onClick = { onOpenPriorities(top.id?.toString()) },
                     modifier = Modifier.fillMaxWidth()
                 )
             }
@@ -389,11 +432,39 @@ fun BonjourBento(
                 AxonysRow(
                     title = if (activeFollowUps == 1) "1 suivi en cours" else "$activeFollowUps suivis en cours",
                     subtitle = "Pilotables en dialogue",
-                    onClick = onOpenAgent
+                    onClick = onOpenFollowUps
+                )
+            }
+            proactiveStatus?.let {
+                AxonysRow(
+                    title = "Activité proactive",
+                    subtitle = it,
+                    onClick = onOpenAgentSettings
                 )
             }
         }
     }
+}
+
+private fun localCalendarEventTime(timestamp: Long): String {
+    val eventCalendar = Calendar.getInstance().apply { timeInMillis = timestamp }
+    val nowCalendar = Calendar.getInstance()
+    val tomorrowCalendar = Calendar.getInstance().apply {
+        add(Calendar.DAY_OF_YEAR, 1)
+    }
+    val dayLabel = when {
+        eventCalendar.get(Calendar.YEAR) == nowCalendar.get(Calendar.YEAR) &&
+            eventCalendar.get(Calendar.DAY_OF_YEAR) == nowCalendar.get(Calendar.DAY_OF_YEAR) -> "Aujourd’hui"
+        eventCalendar.get(Calendar.YEAR) == tomorrowCalendar.get(Calendar.YEAR) &&
+            eventCalendar.get(Calendar.DAY_OF_YEAR) == tomorrowCalendar.get(Calendar.DAY_OF_YEAR) -> "Demain"
+        else -> java.text.SimpleDateFormat("EEE d MMM", java.util.Locale.FRENCH)
+            .format(java.util.Date(timestamp))
+    }
+    val time = java.text.DateFormat.getTimeInstance(
+        java.text.DateFormat.SHORT,
+        java.util.Locale.FRENCH
+    ).format(java.util.Date(timestamp))
+    return "$dayLabel · $time"
 }
 
 /** Tuile bento : un chiffre, un libellé, une pastille de sens. */
@@ -435,7 +506,8 @@ fun BentoTile(
 private fun TodayCard(
     viewModel: MainViewModel,
     onNavigateToPage: (Int) -> Unit,
-    onOpenBriefing: () -> Unit
+    onOpenBriefing: () -> Unit,
+    onOpenCalendarEvent: (LocalCalendarEvent) -> Unit
 ) {
     val briefingText = (viewModel.threadMessages["briefing"]?.lastOrNull { !it.isUser }?.text
         as String?)?.trim().orEmpty()
@@ -443,11 +515,47 @@ private fun TodayCard(
         .filter { it.status == "pending" }
         .sortedWith(compareByDescending<TaskItem> { it.urgency }.thenByDescending { it.score ?: 0.0 })
         .take(3)
-    val awaitingProposals = viewModel.agentProposals.count { it.status == "awaiting_confirmation" }
+    val mainChatMessages = viewModel.mainChatDisplayMessages
+    val awaitingProposals = awaitingDecisionCount(mainChatMessages)
     val activeFollowUps = viewModel.agentResponsibilities.count {
         it.status == "active" || it.status == "waiting_for_user" || it.status == "planning"
     }
     val activeWatches = viewModel.webWatches.count { it.status == "active" }
+    val readiness = viewModel.agentReadiness
+    val proactiveJob = viewModel.agentActivity.jobs.firstOrNull { it.type == "proactive_reasoning" }
+    val proactiveUpdatedAt = proactiveJob?.updated_at?.let(TaskDeadlineCodec::display)
+    val proactiveStatus = when {
+        !viewModel.agentSettingsLoaded -> "État de l’agent non confirmé."
+        !viewModel.cloudAgentEnabled -> "Agent en pause. Active-le dans les Réglages pour recevoir des initiatives."
+        viewModel.agentStatusMessage?.startsWith("Activité indisponible") == true -> "Activité de l’agent indisponible. Réessaie après reconnexion."
+        readiness == null -> "État du service cloud non confirmé ; prochaine analyse inconnue."
+        !readiness.delivery_enabled -> "Le service cloud est en pause globale."
+        !readiness.background_enabled -> "Les tâches de fond sont désactivées sur le serveur."
+        !readiness.proactive_reasoning_enabled -> "L’analyse proactive est désactivée sur le serveur."
+        readiness.shadow_mode -> proactiveJob?.takeIf { it.shadow == "true" }?.reason
+            ?.takeIf(String::isNotBlank)?.let { "Observation sans publication : $it" }
+            ?: "Serveur en observation : les analyses ne publient pas de suggestion."
+        proactiveJob == null -> "Analyse activée, mais aucune vérification n’est enregistrée pour ce compte. Google est facultatif."
+        proactiveJob.status == "pending" || proactiveJob.status == "retry" -> "Analyse en attente."
+        proactiveJob.status == "running" -> "Analyse en cours."
+        proactiveJob.status == "dead" -> "La dernière analyse a échoué. Consulte l’activité de l’agent dans les Réglages."
+        proactiveJob.skip_reason != null -> AgentRuntimePolicy.skipExplanation(proactiveJob.skip_reason)
+        proactiveJob.shadow == "true" -> "Observation, sans publication : ${proactiveJob.reason?.takeIf(String::isNotBlank) ?: "aucune suggestion n’a été envoyée"}."
+        (proactiveJob.proposals_created?.toIntOrNull() ?: 0) > 0 -> {
+            val count = proactiveJob.proposals_created?.toIntOrNull() ?: 0
+            "$count suggestion${if (count == 1) "" else "s"} créée${if (count == 1) "" else "s"}${proactiveJob.reason?.takeIf(String::isNotBlank)?.let { " : $it" } ?: "."}"
+        }
+        proactiveJob.status == "completed" -> "Dernière analyse : ${proactiveJob.reason?.takeIf(String::isNotBlank) ?: "aucune suggestion pertinente"}."
+        else -> "Dernière analyse : ${AgentRuntimePolicy.statusLabel(proactiveJob.status)}."
+    }
+    val proactiveStatusWithTime = buildList {
+        add(proactiveStatus)
+        if (proactiveUpdatedAt != null) add("Dernière mise à jour : $proactiveUpdatedAt")
+        if (viewModel.cloudAgentEnabled) readiness?.next_proactive_window_at
+            ?.let(TaskDeadlineCodec::display)?.let {
+            add("Prochaine fenêtre estimée : $it")
+        }
+    }.joinToString(" · ")
 
     BonjourBento(
         briefingText = briefingText,
@@ -455,12 +563,31 @@ private fun TodayCard(
         awaitingProposals = awaitingProposals,
         activeFollowUps = activeFollowUps,
         activeWatches = activeWatches,
+        upcomingEvent = viewModel.upcomingLocalCalendarEvent,
+        calendarReadState = viewModel.localCalendarReadState,
+        proactiveStatus = proactiveStatusWithTime,
+        onOpenAgentSettings = if (!viewModel.cloudAgentEnabled) {
+            { onNavigateToPage(3) }
+        } else null,
         onOpenBriefing = onOpenBriefing,
-        onOpenPriorities = { onNavigateToPage(2) },
-        // F4c : décisions dans le fil Discussion (page 1).
-        onOpenDecisions = { onNavigateToPage(1) },
-        onOpenAgent = { onNavigateToPage(3) },
-        onOpenSuivis = { viewModel.openOverlay(AxonysOverlay.SUIVIS, segment = 1) }
+        onOpenPriorities = { taskId ->
+            taskId?.let(viewModel::focusTask)
+            onNavigateToPage(2)
+        },
+        // Les décisions et responsabilités sont pilotées dans la Discussion,
+        // toujours depuis le fil principal (pas depuis les Réglages).
+        onOpenDecisions = {
+            val proposalId = latestPendingDecisionId(mainChatMessages)
+            if (proposalId != null) viewModel.focusProposalInMainChat(proposalId)
+            else viewModel.loadThreadHistory("main")
+            onNavigateToPage(1)
+        },
+        onOpenFollowUps = {
+            viewModel.loadThreadHistory("main")
+            onNavigateToPage(1)
+        },
+        onOpenSuivis = { viewModel.openOverlay(AxonysOverlay.SUIVIS, segment = 1) },
+        onOpenCalendarEvent = onOpenCalendarEvent
     )
 }
 

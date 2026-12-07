@@ -30,7 +30,15 @@ class BentoPaparazziTest {
     @get:Rule
     val paparazzi = Paparazzi(deviceConfig = PIXEL_6)
 
-    private fun bento() = @Composable {
+    private fun bento(
+        calendarState: LocalCalendarReadState = LocalCalendarReadState.READY,
+        event: LocalCalendarEvent? = LocalCalendarEvent(
+            id = "sample-event",
+            title = "Point équipe",
+            start = java.time.Instant.parse("2040-05-04T13:00:00Z").toEpochMilli(),
+            end = java.time.Instant.parse("2040-05-04T13:30:00Z").toEpochMilli()
+        )
+    ) = @Composable {
         BonjourBento(
             briefingText = "3 rendez-vous ce matin, dont un à 9h avec la banque. Rien d'urgent hier soir.",
             urgentTasks = listOf(
@@ -39,10 +47,12 @@ class BentoPaparazziTest {
             awaitingProposals = 2,
             activeFollowUps = 1,
             activeWatches = 1,
+            upcomingEvent = event,
+            calendarReadState = calendarState,
             onOpenBriefing = {},
-            onOpenPriorities = {},
+            onOpenPriorities = { _ -> },
             onOpenDecisions = {},
-            onOpenAgent = {},
+            onOpenFollowUps = {},
             onOpenSuivis = {}
         )
     }
@@ -66,6 +76,20 @@ class BentoPaparazziTest {
     }
 
     @Test
+    fun bento_agenda_indisponible() {
+        paparazzi.snapshot {
+            AxonysTheme(theme = ThemeMode.DARK, systemDark = true) {
+                Column(Modifier.padding(AxonysSpacing.lg)) {
+                    bento(
+                        calendarState = LocalCalendarReadState.UNAVAILABLE,
+                        event = null
+                    )()
+                }
+            }
+        }
+    }
+
+    @Test
     fun theme_violet_apercu() {
         paparazzi.snapshot {
             AxonysTheme(theme = ThemeMode.VIOLET, systemDark = true) {
@@ -78,6 +102,7 @@ class BentoPaparazziTest {
             }
         }
     }
+
 
     @Composable
     private fun galerie(modes: List<ThemeMode>) {

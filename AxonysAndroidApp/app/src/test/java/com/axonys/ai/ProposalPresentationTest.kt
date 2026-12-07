@@ -155,6 +155,29 @@ class ProposalPresentationTest {
     }
 
     @Test
+    fun webWatchLinkFollowsLatestResultAndNeverFallsBackToAnOlderPendingCard() {
+        val now = Instant.parse("2026-12-01T10:00:00Z")
+        val proposals = listOf(
+            AgentProposalItem(
+                id = "latest-processed", type = "web_digest", status = "completed",
+                arguments = mapOf("watch_id" to "watch-1")
+            ),
+            AgentProposalItem(
+                id = "older-pending", type = "web_digest", status = "awaiting_confirmation",
+                arguments = mapOf("watch_id" to "watch-1")
+            ),
+            AgentProposalItem(
+                id = "other-watch", type = "web_digest", status = "awaiting_confirmation",
+                arguments = mapOf("watch_id" to "watch-2")
+            )
+        )
+
+        assertEquals(null, latestVisibleWebWatchProposalId("watch-1", proposals, now))
+        assertEquals("other-watch", latestVisibleWebWatchProposalId("watch-2", proposals, now))
+        assertEquals(null, latestVisibleWebWatchProposalId("missing", proposals, now))
+    }
+
+    @Test
     fun decidedProposalsLeaveTheThreadFeed() {
         val now = Instant.parse("2026-10-19T10:00:00Z")
         // Tranchée (exécutée) → hors du fil : la trace reste dans Décisions.
@@ -176,5 +199,71 @@ class ProposalPresentationTest {
                 )
             )
         }
+    }
+
+    @Test
+    fun axonProposalUsesTheSharedProposalPresentationWithoutLeakingDisplayFieldsIntoArguments() {
+        val item = AxonProposal(
+            id = "axon-1",
+            action_type_id = "user_custom:prepare_trip:v1",
+            arguments = mapOf("destination" to "Lyon"),
+            title = "Préparer le déplacement",
+            summary = "Rassembler les prochaines étapes.",
+            reason = "Le rendez-vous approche.",
+            status = "awaiting_confirmation",
+            expires_at = null,
+            created_at = "2026-12-01T10:00:00Z"
+        ).toAgentProposalItem()
+
+        assertEquals("Préparer le déplacement", proposalDisplayTitle(item.type, item.arguments))
+        assertEquals("Rassembler les prochaines étapes.", item.arguments["summary"])
+        assertEquals("Le rendez-vous approche.", item.arguments["reason"])
+        assertEquals("Lyon", item.arguments["destination"])
+        assertEquals("awaiting_confirmation", item.status)
+        assertEquals(null, item.result_summary)
+    }
+
+    @Test
+    fun axonExecutionUnknownIsPresentedAsNeedingVerification() {
+        val item = AxonProposal(
+            id = "axon-2",
+            action_type_id = "global:create_task:v1",
+            status = "execution_unknown",
+            expires_at = null,
+            created_at = null
+        ).toAgentProposalItem()
+
+        assertEquals("execution_unknown", item.status)
+        assertEquals("Résultat à vérifier avant toute nouvelle tentative.", item.result_summary)
+    }
+
+    @Test
+    fun axonTaskResultKeepsTheLinkToPriorities() {
+        val item = AxonProposal(
+            id = "axon-3",
+            action_type_id = "global:create_task:v1",
+            status = "executed",
+            expires_at = null,
+            created_at = null,
+            result = mapOf("task_id" to 42)
+        ).toAgentProposalItem()
+
+        assertEquals("42", item.arguments.proposalText("result_task_id"))
+        assertEquals("Tâche créée dans Priorités.", item.result_summary)
+    }
+
+    @Test
+    fun todayCountsOnlyVisibleDecisionsAndTargetsTheLatestOne() {
+        val visibleMessages = listOf(
+            AxonysChatMessage(isAgentProposal = true, agentProposalId = "legacy-pending", agentProposalStatus = "awaiting_confirmation"),
+            AxonysChatMessage(isAgentProposal = true, agentProposalId = "axon-pending", agentProposalStatus = "awaiting_confirmation"),
+            AxonysChatMessage(isAgentProposal = true, agentProposalId = "completed", agentProposalStatus = "completed"),
+            AxonysChatMessage(isAgentProposal = false, agentProposalId = null, agentProposalStatus = null)
+        )
+
+        assertEquals(2, awaitingDecisionCount(visibleMessages))
+        assertEquals("axon-pending", latestPendingDecisionId(visibleMessages))
+        assertEquals(0, awaitingDecisionCount(emptyList()))
+        assertEquals(null, latestPendingDecisionId(emptyList()))
     }
 }

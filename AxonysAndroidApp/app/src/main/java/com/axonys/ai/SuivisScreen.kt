@@ -40,6 +40,7 @@ import com.axonys.ai.ui.components.AxonysSpacing
 fun SuivisScreen(
     viewModel: MainViewModel,
     initialSegment: Int = 0,
+    onOpenChatProposal: (String) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     var segment by remember(initialSegment) { mutableStateOf(initialSegment.coerceIn(0, 1)) }
@@ -82,7 +83,7 @@ fun SuivisScreen(
                 if (segment == 0) {
                     MonitorsSection(viewModel)
                 } else {
-                    WebWatchSection(viewModel)
+                    WebWatchSection(viewModel, onOpenChatProposal)
                 }
                 Spacer(modifier = Modifier.height(AxonysSpacing.xl))
             }

@@ -3,6 +3,7 @@ package com.axonys.ai
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
+import android.provider.CalendarContract
 import android.util.Log
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -270,6 +271,15 @@ fun MainScreen(
                             onOpenBriefing = {
                                 viewModel.loadThreadHistory("briefing")
                                 scope.launch { pagerState.animateScrollToPage(1) }
+                            },
+                            onOpenCalendarEvent = { event ->
+                                val intent = Intent(Intent.ACTION_VIEW, CalendarContract.CONTENT_URI).apply {
+                                    putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, event.start)
+                                    putExtra(CalendarContract.EXTRA_EVENT_END_TIME, event.end)
+                                }
+                                runCatching { context.startActivity(intent) }.onFailure {
+                                    Toast.makeText(context, "Impossible d’ouvrir l’agenda.", Toast.LENGTH_SHORT).show()
+                                }
                             }
                         )
                         1 -> AxonysScreen(
@@ -281,7 +291,9 @@ fun MainScreen(
                         2 -> PrioritizerScreen(
                             iaPrioriseur, prioritizedTasks, onTasksChange, onTaskComplete,
                             onImpromptuBriefing, viewModel::updateTaskDeadline, viewModel::deleteTask,
-                            viewModel::updateTaskReminder, viewModel::updateTaskRepeat
+                            viewModel::updateTaskReminder, viewModel::updateTaskRepeat,
+                            focusedTaskId = viewModel.focusedTaskId,
+                            onFocusedTaskShown = viewModel::clearFocusedTask
                         )
                         3 -> SettingsScreen(
                             agentPanel = { AgentControlPanel(viewModel) },
@@ -368,8 +380,8 @@ fun MainScreen(
             // Indicateur de pages supprimé : la navigation passe par le menu
             // latéral global (pastilles d'alerte incluses), le swipe est conservé.
 
-            // Refonte : hôte d'overlay unique (Propositions, Suivis, Mémoire,
-            // Focus) — un seul écran par-dessus la base, jamais d'empilement.
+            // Refonte : hôte d'overlay unique (Suivis, Mémoire, Connecteurs)
+            // — un seul écran par-dessus la base, jamais d'empilement.
             AxonysOverlayHost(
                 viewModel = viewModel,
                 currentUserId = currentUserId,
@@ -377,10 +389,13 @@ fun MainScreen(
                 // passait sous la barre de navigation et la fin de la liste
                 // (dernier bouton) restait inaccessible au défilement.
                 contentModifier = Modifier.padding(contentPadding),
-                onOpenPriorities = {
+                onOpenPriorities = { taskId ->
+                    taskId?.let(viewModel::focusTask)
                     scope.launch { pagerState.animateScrollToPage(2) }
                 },
-                onOpenChat = {
+                onOpenChatProposal = { proposalId ->
+                    viewModel.focusProposalInMainChat(proposalId)
+                    viewModel.closeOverlay()
                     scope.launch { pagerState.animateScrollToPage(1) }
                 },
                 onReconnect = onGoogleSignIn

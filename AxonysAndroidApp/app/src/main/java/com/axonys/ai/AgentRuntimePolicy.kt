@@ -8,6 +8,7 @@ object AgentRuntimePolicy {
         attempt < 6 && (statusCode == null || statusCode == 429 || statusCode >= 500)
 
     fun explanation(type: String): String = when (type) {
+        "proactive_reasoning" -> "Analyse proactive du contexte Axonys."
         "morning_briefing" -> "Ton briefing autorisé, à partir de tes tâches et du contexte Google disponible."
         "task_due" -> "Une tâche en attente possède une échéance proche que tu as définie."
         "calendar_prep" -> "Un rendez-vous Google à venir a été relu avant ce rappel."
@@ -30,6 +31,7 @@ object AgentRuntimePolicy {
 
     fun skipExplanation(reason: String): String = when (reason) {
         "AGENT_DISABLED", "GLOBAL_PAUSE" -> "Agent en pause."
+        "MODEL_DAILY_LIMIT" -> "Le budget d’analyse quotidien est atteint."
         "SCENARIO_DISABLED" -> "Ce scénario n’est pas autorisé."
         "DAILY_LIMIT", "MODEL_DAILY_LIMIT" -> "Le budget quotidien est atteint."
         "TASK_CHANGED_OR_EXPIRED", "TASK_NOT_FOUND" -> "La tâche a changé, a disparu ou le rappel n’est plus utile."

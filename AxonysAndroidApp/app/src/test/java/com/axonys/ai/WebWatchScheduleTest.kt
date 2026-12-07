@@ -21,4 +21,13 @@ class WebWatchScheduleTest {
     fun outOfRangeValuesAreClamped() {
         assertEquals("Chaque jour à 23:59", webWatchScheduleSummary("daily", 99, 99, null))
     }
+
+    @Test
+    fun resultStatusesStayHumanAndUnknownValuesStayHidden() {
+        assertEquals("À examiner", webWatchResultStatusLabel("awaiting_confirmation"))
+        assertEquals("Traitée", webWatchResultStatusLabel("completed"))
+        assertEquals("Reportée", webWatchResultStatusLabel("snoozed"))
+        assertEquals(null, webWatchResultStatusLabel("internal_worker_state"))
+        assertEquals(null, webWatchResultStatusLabel(null))
+    }
 }

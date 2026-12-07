@@ -43,6 +43,8 @@ data class LocalCalendarEvent(
     val location: String? = null
 )
 
+enum class LocalCalendarReadState { NOT_ENABLED, READING, READY, UNAVAILABLE }
+
 class AxonysContextCollector(context: Context) : SensorEventListener {
 
     companion object {
@@ -189,29 +191,25 @@ class AxonysContextCollector(context: Context) : SensorEventListener {
             CalendarContract.Instances.END,
             CalendarContract.Instances.EVENT_LOCATION,
         )
-        return try {
-            val cursor = CalendarContract.Instances.query(
-                applicationContext.contentResolver,
-                projection,
-                now,
-                now + 1000 * 60 * 60 * 24, // 24 prochaines heures
-            )
-            cursor?.use { eventCursor ->
-                val events = mutableListOf<LocalCalendarEvent>()
-                while (eventCursor.moveToNext()) {
-                    val id = eventCursor.getString(eventCursor.getColumnIndex(CalendarContract.Instances._ID)) ?: ""
-                    val title = eventCursor.getString(eventCursor.getColumnIndex(CalendarContract.Instances.TITLE)) ?: "Sans titre"
-                    val begin = eventCursor.getLong(eventCursor.getColumnIndex(CalendarContract.Instances.BEGIN))
-                    val end = eventCursor.getLong(eventCursor.getColumnIndex(CalendarContract.Instances.END))
-                    val location = eventCursor.getString(eventCursor.getColumnIndex(CalendarContract.Instances.EVENT_LOCATION))
-                    if (begin > now) {
-                        events.add(LocalCalendarEvent(id, title, begin, end, location))
-                    }
+        val cursor = CalendarContract.Instances.query(
+            applicationContext.contentResolver,
+            projection,
+            now,
+            now + 1000 * 60 * 60 * 24, // 24 prochaines heures
+        ) ?: throw IllegalStateException("Lecture de l’agenda indisponible")
+        return cursor.use { eventCursor ->
+            val events = mutableListOf<LocalCalendarEvent>()
+            while (eventCursor.moveToNext()) {
+                val id = eventCursor.getString(eventCursor.getColumnIndex(CalendarContract.Instances._ID)) ?: ""
+                val title = eventCursor.getString(eventCursor.getColumnIndex(CalendarContract.Instances.TITLE)) ?: "Sans titre"
+                val begin = eventCursor.getLong(eventCursor.getColumnIndex(CalendarContract.Instances.BEGIN))
+                val end = eventCursor.getLong(eventCursor.getColumnIndex(CalendarContract.Instances.END))
+                val location = eventCursor.getString(eventCursor.getColumnIndex(CalendarContract.Instances.EVENT_LOCATION))
+                if (begin > now) {
+                    events.add(LocalCalendarEvent(id, title, begin, end, location))
                 }
-                events
-            } ?: emptyList()
-        } catch (e: Exception) {
-            emptyList()
+            }
+            events
         }
     }
 

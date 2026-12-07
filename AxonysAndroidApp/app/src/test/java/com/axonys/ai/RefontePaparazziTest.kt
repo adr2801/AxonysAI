@@ -21,6 +21,7 @@ class RefontePaparazziTest {
     @get:Rule
     val paparazzi = Paparazzi(deviceConfig = PIXEL_6)
 
+
     @Test
     fun suivis_fusion() {
         paparazzi.snapshot {
@@ -52,12 +53,15 @@ class RefontePaparazziTest {
                             id = "w1", topic = "IA",
                             urls = listOf("https://example.com/a", "https://example.com/b"),
                             status = "active", hour = 8, minute = 0,
-                            next_run_at = "2026-10-12T08:00:00+02:00"
+                            next_run_at = "2026-12-01T12:00:00Z"
                         ),
                         busy = false,
                         latestBody = "Comparatif : trois lancements cette semaine.",
-                        latestStatus = "completed",
-                        onActivate = {}, onPause = {}, onDelete = {}
+                        latestStatus = "awaiting_confirmation",
+                        latestProposalId = "proposal-web-1",
+                        initialReportOpen = true,
+                        onActivate = {}, onPause = {}, onDelete = {},
+                        nowMillis = java.time.Instant.parse("2026-12-01T10:00:00Z").toEpochMilli()
                     )
                 }
             }
@@ -86,6 +90,50 @@ class RefontePaparazziTest {
                         options = listOf("Moniteurs", "Veilles"),
                         selected = 1, onSelect = {}
                     )
+                }
+            }
+        }
+    }
+
+    @Test
+    fun veilleEnPauseNePresentePasDeProchainPassage() {
+        paparazzi.snapshot(name = "veille_en_pause") {
+            AxonysTheme(dark = true) {
+                Column(
+                    modifier = androidx.compose.ui.Modifier.padding(AxonysSpacing.lg),
+                    verticalArrangement = Arrangement.spacedBy(AxonysSpacing.sm)
+                ) {
+                    WebWatchCard(
+                        watch = WebWatch(
+                            id = "w-paused",
+                            topic = "Comparatif",
+                            urls = listOf("https://example.com"),
+                            status = "paused",
+                            hour = 8,
+                            minute = 0,
+                            next_run_at = "2026-12-01T12:00:00Z",
+                            last_run_at = "2026-11-30T12:00:00Z"
+                        ),
+                        busy = false,
+                        onActivate = {},
+                        onPause = {},
+                        onDelete = {},
+                        nowMillis = java.time.Instant.parse("2026-12-01T10:00:00Z").toEpochMilli()
+                    )
+                }
+            }
+        }
+    }
+
+    @Test
+    fun nouvelleVeille_afficheUnRythmeSimpleParDefaut() {
+        paparazzi.snapshot(name = "nouvelle_veille_rythme_replie") {
+            AxonysTheme(dark = true) {
+                Column(
+                    modifier = androidx.compose.ui.Modifier.padding(AxonysSpacing.lg),
+                    verticalArrangement = Arrangement.spacedBy(AxonysSpacing.sm)
+                ) {
+                    WebWatchCreateForm(busy = false, onCancel = {}, onCreate = {})
                 }
             }
         }

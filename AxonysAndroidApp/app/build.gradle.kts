@@ -23,8 +23,8 @@ android {
         applicationId = "com.axonys.ai"
         minSdk = 31
         targetSdk = 37
-        versionCode = 24
-        versionName = "1.7.2"
+        versionCode = 25
+        versionName = "0.8.5"
 
         // Surchargeable au build pour le banc de simulation :
         // ./gradlew ... -PaxonysServerUrl=http://10.0.2.2:8000/

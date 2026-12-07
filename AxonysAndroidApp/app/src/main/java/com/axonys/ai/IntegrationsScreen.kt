@@ -12,6 +12,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.font.FontWeight
+import com.axonys.ai.ui.components.AxonysCaption
 import com.axonys.ai.ui.components.AxonysDialog
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.material.icons.Icons
@@ -33,7 +34,10 @@ fun IntegrationsScreen(
     identityToken: String,
     onClose: () -> Unit = {},
     onNavigateToPage: (Int) -> Unit = {},
-    onReconnect: () -> Unit = {}
+    onReconnect: () -> Unit = {},
+    identityTokenLoading: Boolean = false,
+    loadData: Boolean = true,
+    refreshSignal: Int = 0
 ) {
     val context = LocalContext.current
     val appScope = remember { CoroutineScope(Job() + Dispatchers.Main) }
@@ -50,32 +54,60 @@ fun IntegrationsScreen(
     var newServerName by remember { mutableStateOf("") }
     var newServerUrl by remember { mutableStateOf("") }
     var newServerTools by remember { mutableStateOf("") }
+    var newServerBearer by remember { mutableStateOf("") }
+    var newServerOauthRequired by remember { mutableStateOf(false) }
     var addingServer by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) {
-        appScope.launch {
-            try {
-                val caps = repository.getCapabilities(identityToken)
-                capabilities = caps
-                val ints = repository.getIntegrations(identityToken)
-                integrations = ints.integrations
-                val cat = repository.getIntegrationCatalog(identityToken)
-                catalog = cat.catalog
-            } catch (e: IOException) {
-                screenErr = "Réseau indisponible : ${e.message}"
-            } catch (e: HttpException) {
-                screenErr = "Erreur serveur : ${e.code()}"
-            } catch (e: Exception) {
-                Log.e("IntegrationsScreen", "Unexpected error loading integrations", e)
-                screenErr = "Erreur inattendue"
-            } finally {
-                loading = false
-            }
+    LaunchedEffect(identityToken, identityTokenLoading, loadData, refreshSignal) {
+        if (!loadData) {
+            loading = false
+            screenErr = null
+            return@LaunchedEffect
+        }
+        if (identityTokenLoading) {
+            loading = true
+            screenErr = null
+            return@LaunchedEffect
+        }
+        if (!AuthManager.isPlausibleJwt(identityToken) || AuthManager.isExpiredJwt(identityToken)) {
+            loading = false
+            screenErr = "AUTH_REQUIRED"
+            return@LaunchedEffect
+        }
+
+        loading = true
+        screenErr = null
+        try {
+            val caps = repository.getCapabilities(identityToken)
+            capabilities = caps
+            val ints = repository.getIntegrations(identityToken)
+            integrations = ints.integrations
+            val cat = repository.getIntegrationCatalog(identityToken)
+            catalog = cat.catalog
+        } catch (e: IOException) {
+            screenErr = "Réseau indisponible : ${e.message}"
+        } catch (e: HttpException) {
+            screenErr = if (e.code() == 401) "AUTH_REQUIRED" else "Erreur serveur : ${e.code()}"
+        } catch (e: Exception) {
+            Log.e("IntegrationsScreen", "Unexpected error loading integrations", e)
+            screenErr = "Erreur inattendue"
+        } finally {
+            loading = false
         }
     }
 
     fun refresh() {
+        if (identityTokenLoading) {
+            loading = true
+            return
+        }
+        if (!AuthManager.isPlausibleJwt(identityToken) || AuthManager.isExpiredJwt(identityToken)) {
+            screenErr = "AUTH_REQUIRED"
+            loading = false
+            return
+        }
         loading = true
+        screenErr = null
         appScope.launch {
             try {
                 val caps = repository.getCapabilities(identityToken)
@@ -85,7 +117,7 @@ fun IntegrationsScreen(
             } catch (e: IOException) {
                 screenErr = "Réseau indisponible : ${e.message}"
             } catch (e: HttpException) {
-                screenErr = "Erreur serveur : ${e.code()}"
+                screenErr = if (e.code() == 401) "AUTH_REQUIRED" else "Erreur serveur : ${e.code()}"
             } catch (e: Exception) {
                 Log.e("IntegrationsScreen", "Unexpected error refreshing integrations", e)
                 screenErr = "Erreur inattendue"
@@ -95,7 +127,7 @@ fun IntegrationsScreen(
         }
     }
 
-    val workspaceConnected = capabilities?.workspaceConnected ?: false
+    val workspaceConnected = capabilities?.workspace_connected ?: false
 
     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
         Row(modifier = Modifier.fillMaxWidth()) {
@@ -126,7 +158,7 @@ fun IntegrationsScreen(
             }
         } else if (screenErr != null) {
             val errMsg = screenErr!!
-            val isAuthError = errMsg.contains("401") || errMsg.contains("expired") || errMsg.contains("Token")
+            val isAuthError = errMsg == "AUTH_REQUIRED" || errMsg.contains("401") || errMsg.contains("expired") || errMsg.contains("Token")
             Box(
                 modifier = Modifier.fillMaxWidth(),
                 contentAlignment = androidx.compose.ui.Alignment.Center
@@ -165,12 +197,12 @@ fun IntegrationsScreen(
                                 kind = "workspace",
                                 name = "Google Workspace",
                                 status = "connected",
-                                authType = "oauth",
-                                toolCount = 3,
+                                auth_type = "oauth",
+                                tool_count = 3,
                                 connected = true,
-                                workerEnabled = false,
-                                actionRequired = false,
-                                iconResId = null
+                                worker_enabled = false,
+                                action_required = false,
+                                icon_res_id = null
                             ),
                             onConnect = { },
                             onRevoke = { revokeConfirmServerId = "google_workspace" },
@@ -186,12 +218,12 @@ fun IntegrationsScreen(
                                 kind = "workspace",
                                 name = "Google Workspace",
                                 status = "pending",
-                                authType = "oauth",
-                                toolCount = 3,
+                                auth_type = "oauth",
+                                tool_count = 3,
                                 connected = false,
-                                workerEnabled = false,
-                                actionRequired = true,
-                                iconResId = null
+                                worker_enabled = false,
+                                action_required = true,
+                                icon_res_id = null
                             ),
                             onConnect = {
                                 appScope.launch {
@@ -239,7 +271,7 @@ fun IntegrationsScreen(
                         onEnableWorker = {
                             appScope.launch {
                                 try {
-                                    val tools = item.catalogEntry?.get("tools")?.let { it as? List<*> }?.map { it.toString() } ?: emptyList()
+                                    val tools = item.catalog_entry?.get("tools")?.let { it as? List<*> }?.map { it.toString() } ?: emptyList()
                                     repository.setMcpWorkerConsent(identityToken, item.id, tools)
                                     loading = true
                                     val ints = repository.getIntegrations(identityToken)
@@ -281,18 +313,20 @@ fun IntegrationsScreen(
                                 kind = entry.kind,
                                 name = entry.name,
                                 status = "pending",
-                                authType = if (entry.oauthRequired) "oauth" else "none",
-                                toolCount = entry.tools.size,
+                                auth_type = if (entry.oauth_required) "oauth" else "none",
+                                tool_count = entry.tools.size,
                                 connected = false,
-                                workerEnabled = false,
-                                actionRequired = true,
-                                iconResId = null,
-                                catalogEntry = entry.tools.associateWith { it to true }
+                                worker_enabled = false,
+                                action_required = true,
+                                icon_res_id = null,
+                                catalog_entry = entry.tools.associateWith { it to true }
                             ),
                             onConnect = {
                                 newServerName = entry.name
-                                newServerUrl = ""
+                                newServerUrl = entry.url
                                 newServerTools = entry.tools.joinToString(",")
+                                newServerBearer = ""
+                                newServerOauthRequired = entry.oauth_required
                                 showAddForm = true
                             },
                             onRevoke = { },
@@ -309,6 +343,8 @@ fun IntegrationsScreen(
                             newServerName = ""
                             newServerUrl = ""
                             newServerTools = ""
+                            newServerBearer = ""
+                            newServerOauthRequired = false
                             showAddForm = true
                         },
                         modifier = Modifier.fillMaxWidth()
@@ -325,16 +361,36 @@ fun IntegrationsScreen(
                                 newServerName = ""
                                 newServerUrl = ""
                                 newServerTools = ""
+                                newServerBearer = ""
                             },
-                            onSubmit = { name, url, tools ->
+                            onSubmit = { name, url, tools, bearer ->
                                 showAddForm = false
                                 newServerName = ""
                                 newServerUrl = ""
                                 newServerTools = ""
+                                newServerBearer = ""
                                 addingServer = true
                                 appScope.launch {
                                     try {
-                                        repository.registerMcpServer(identityToken, name, url, tools)
+                                        // 1) Déclarer le serveur (idempotent) puis récupérer son id.
+                                        val registered = repository.registerMcpServer(identityToken, name, url, tools)
+                                        val newId = registered.server.id
+                                        // 2) Finaliser l'auth selon le connecteur.
+                                        when {
+                                            newServerOauthRequired -> {
+                                                val oauth = repository.startMcpOAuth(identityToken, newId)
+                                                if (oauth.authorization_url.isNotBlank()) {
+                                                    context.startActivity(
+                                                        Intent(Intent.ACTION_VIEW, Uri.parse(oauth.authorization_url)))
+                                                } else {
+                                                    screenErr = "OAuth indisponible pour ce serveur (réglage opérateur)."
+                                                }
+                                            }
+                                            bearer.isNotBlank() -> {
+                                                repository.setMcpServerAuth(identityToken, newId, bearer)
+                                            }
+                                            // Aucune auth requise : serveur déclaré et actif, rien à poser.
+                                        }
                                         refresh()
                                     } catch (e: IOException) {
                                         screenErr = "Réseau indisponible : ${e.message}"
@@ -352,9 +408,12 @@ fun IntegrationsScreen(
                             initialName = newServerName,
                             initialUrl = newServerUrl,
                             initialTools = newServerTools,
+                            initialBearer = newServerBearer,
+                            oauthRequired = newServerOauthRequired,
                             onNameChange = { newServerName = it },
                             onUrlChange = { newServerUrl = it },
                             onToolsChange = { newServerTools = it },
+                            onBearerChange = { newServerBearer = it },
                         )
                     }
                 }
@@ -392,28 +451,34 @@ fun IntegrationsScreen(
 @Composable
 private fun AddServerForm(
     onCancel: () -> Unit,
-    onSubmit: (String, String, List<String>) -> Unit,
+    onSubmit: (String, String, List<String>, String) -> Unit,
     isAdding: Boolean,
     initialName: String,
     initialUrl: String,
     initialTools: String,
+    initialBearer: String,
+    oauthRequired: Boolean,
     onNameChange: (String) -> Unit,
     onUrlChange: (String) -> Unit,
     onToolsChange: (String) -> Unit,
+    onBearerChange: (String) -> Unit,
 ) {
     var name by remember { mutableStateOf(initialName) }
     var url by remember { mutableStateOf(initialUrl) }
     var tools by remember { mutableStateOf(initialTools) }
+    var bearer by remember { mutableStateOf(initialBearer) }
 
-    LaunchedEffect(initialName, initialUrl, initialTools) {
+    LaunchedEffect(initialName, initialUrl, initialTools, initialBearer) {
         name = initialName
         url = initialUrl
         tools = initialTools
+        bearer = initialBearer
     }
 
     val trimmedName = name.trim()
     val trimmedUrl = url.trim()
     val trimmedTools = tools.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+    // OAuth : la clé n'est pas requise (redirection navigateur). Sinon, clé optionnelle.
     val formValid = trimmedName.isNotEmpty() && trimmedUrl.isNotEmpty() && trimmedTools.isNotEmpty()
 
     Card(
@@ -448,8 +513,25 @@ private fun AddServerForm(
                 onValueChange = { onToolsChange(it); tools = it },
                 label = { Text("Outils de lecture (séparés par des virgules)") },
                 placeholder = { Text("list-issues, get-event") },
-                modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp)
+                modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)
             )
+
+            if (oauthRequired) {
+                AxonysCaption(
+                    text = "Ce connecteur utilise une connexion navigateur (OAuth) : la redirection s'ouvrira après déclaration.",
+                    modifier = Modifier.padding(bottom = 12.dp)
+                )
+            } else {
+                OutlinedTextField(
+                    value = bearer,
+                    onValueChange = { onBearerChange(it); bearer = it },
+                    label = { Text("Clé d'accès (Bearer, optionnel)") },
+                    placeholder = { Text("Laisser vide si le serveur est en libre accès") },
+                    singleLine = true,
+                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp)
+                )
+            }
 
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 TextButton(
@@ -459,14 +541,14 @@ private fun AddServerForm(
                     Text("Annuler")
                 }
                 Button(
-                    onClick = { onSubmit(trimmedName, trimmedUrl, trimmedTools) },
+                    onClick = { onSubmit(trimmedName, trimmedUrl, trimmedTools, bearer.trim()) },
                     enabled = !isAdding && formValid,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     if (isAdding) {
                         CircularProgressIndicator(modifier = Modifier.size(16.dp))
                     } else {
-                        Text("Déclarer")
+                        Text(if (oauthRequired) "Déclarer et connecter" else "Déclarer")
                     }
                 }
             }
@@ -527,7 +609,7 @@ private fun IntegrationCard(
                     )
                 }
                 Text(
-                    text = integrationAuthTypeLabel(item.authType),
+                    text = integrationAuthTypeLabel(item.auth_type),
                     style = MaterialTheme.typography.labelSmall.copy(
                         color = Color(0xFF666666)
                     ),
@@ -538,13 +620,13 @@ private fun IntegrationCard(
 
             Row(modifier = Modifier.fillMaxWidth()) {
                 Text(
-                    text = "${item.toolCount} outil${if (item.toolCount > 1) "s" else ""}",
+                    text = "${item.tool_count} outil${if (item.tool_count > 1) "s" else ""}",
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.weight(1f)
                 )
             }
 
-            item.lastCallAt?.let { lastCall ->
+            item.last_call_at?.let { lastCall ->
                 Spacer(modifier = Modifier.height(8.dp))
                 Row(modifier = Modifier.fillMaxWidth()) {
                     Icon(
@@ -561,7 +643,7 @@ private fun IntegrationCard(
                 }
             }
 
-            item.lastError?.let { lastError ->
+            item.last_error?.let { lastError ->
                 Spacer(modifier = Modifier.height(4.dp))
                 Row(modifier = Modifier.fillMaxWidth()) {
                     Icon(

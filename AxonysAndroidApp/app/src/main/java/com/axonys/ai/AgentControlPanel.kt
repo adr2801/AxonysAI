@@ -34,9 +34,79 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import java.util.Locale
+
+data class AgentPanelOverviewState(
+    val status: String,
+    val enabled: Boolean,
+    val autonomyEnabled: Boolean,
+    val signedIn: Boolean,
+    val pending: Boolean = false,
+    val statusMessage: String? = null
+)
+
+@Composable
+internal fun AgentPanelOverviewContent(
+    state: AgentPanelOverviewState,
+    onEnabledChange: (Boolean) -> Unit,
+    onAutonomyChange: (Boolean) -> Unit
+) {
+    Text("Ton agent cloud", style = MaterialTheme.typography.titleLarge, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+    Text(state.status, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("Autoriser l’agent", modifier = Modifier.weight(1f))
+        com.axonys.ai.ui.components.AxonysSwitch(
+            checked = state.enabled,
+            enabled = state.signedIn,
+            onCheckedChange = onEnabledChange
+        )
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text("Autonomie bornée")
+            Text(
+                if (state.autonomyEnabled) "Certaines actions Axonys limitées peuvent être appliquées automatiquement, comme le découpage d’une tâche. Les actions Workspace restent soumises à confirmation."
+                else "Mode consultatif : les propositions attendent ton choix.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        com.axonys.ai.ui.components.AxonysSwitch(
+            checked = state.autonomyEnabled,
+            enabled = state.signedIn,
+            onCheckedChange = onAutonomyChange
+        )
+    }
+    if (state.pending) {
+        Text(
+            "Changement en attente : le serveur ne l’applique qu’après synchronisation.",
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+    state.statusMessage?.let {
+        Text(
+            it,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 4,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+internal fun AgentPanelDisclosure(
+    label: String,
+    expanded: Boolean,
+    onToggle: () -> Unit
+) {
+    TextButton(onClick = onToggle) {
+        Text(if (expanded) "Masquer $label" else label)
+    }
+}
 
 @Composable
 fun AgentControlPanel(viewModel: MainViewModel) {
@@ -46,6 +116,9 @@ fun AgentControlPanel(viewModel: MainViewModel) {
     // sur demande explicite (droit à l'effacement préservé, sans panneau dédié).
     var confirmFeedbackClear by remember { mutableStateOf(false) }
     var showDeliveryOptions by remember { mutableStateOf(false) }
+    var showFeedbackDetails by remember { mutableStateOf(false) }
+    var showResponsibilities by remember { mutableStateOf(false) }
+    var showLocalAndActivity by remember { mutableStateOf(false) }
     var responsibilityTitle by remember { mutableStateOf("") }
     var responsibilityOutcome by remember { mutableStateOf("") }
     var budget by remember(viewModel.agentDailyLimit) { mutableStateOf(viewModel.agentDailyLimit.toFloat()) }
@@ -78,8 +151,9 @@ fun AgentControlPanel(viewModel: MainViewModel) {
 
     com.axonys.ai.ui.components.AxonysCard(modifier = Modifier.padding(vertical = 12.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Ton agent cloud", style = MaterialTheme.typography.titleLarge, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
-            Text(when {
+            AgentPanelOverviewContent(
+                state = AgentPanelOverviewState(
+                    status = when {
                 viewModel.agentSettingsPending -> "Modification locale en attente"
                 !viewModel.agentSettingsLoaded -> "État serveur non confirmé"
                 viewModel.agentReadiness == null -> "Réglages chargés, exécution serveur non confirmée"
@@ -88,29 +162,16 @@ fun AgentControlPanel(viewModel: MainViewModel) {
                 viewModel.agentReadiness?.shadow_mode == true -> "Observation cloud · aucune notification envoyée"
                 viewModel.cloudAgentEnabled -> "Actif même lorsque l’app est fermée"
                 else -> "Agent en pause"
-            })
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Autoriser l’agent", modifier = Modifier.weight(1f))
-                com.axonys.ai.ui.components.AxonysSwitch(checked = viewModel.cloudAgentEnabled, enabled = signedIn, onCheckedChange = viewModel::updateCloudAgentEnabled)
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Autonomie proactive (style Dots / Grok)")
-                    Text(
-                        if (viewModel.agentAutonomousMode) "Exécute les optimisations locales avec annulation jusqu’à ton choix. Demande validation uniquement pour les e-mails."
-                        else "Supervisé : validation manuelle pour chaque proposition.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                com.axonys.ai.ui.components.AxonysSwitch(
-                    checked = viewModel.agentAutonomousMode,
-                    enabled = signedIn,
-                    onCheckedChange = viewModel::updateAgentAutonomousMode
-                )
-            }
-            if (viewModel.agentSettingsPending) Text("Changement en attente : le serveur ne l’applique qu’après synchronisation.")
-            viewModel.agentStatusMessage?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    },
+                    enabled = viewModel.cloudAgentEnabled,
+                    autonomyEnabled = viewModel.agentAutonomousMode,
+                    signedIn = signedIn,
+                    pending = viewModel.agentSettingsPending,
+                    statusMessage = viewModel.agentStatusMessage
+                ),
+                onEnabledChange = viewModel::updateCloudAgentEnabled,
+                onAutonomyChange = viewModel::updateAgentAutonomousMode
+            )
             Text("Sources : tâches Axonys et agenda Google. Workspace reste en lecture seule; Axonys prépare des suggestions, sans modifier tes données.", style = MaterialTheme.typography.bodySmall)
             if (com.google.firebase.FirebaseApp.getApps(context).isEmpty()) Text("FCM non configuré sur cet appareil : l’activité reste consultable dans l’app.", style = MaterialTheme.typography.bodySmall)
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -155,8 +216,8 @@ fun AgentControlPanel(viewModel: MainViewModel) {
                     activeColor = MaterialTheme.colorScheme.primary
                 )
             }
-            TextButton(onClick = { showDeliveryOptions = !showDeliveryOptions }) {
-                Text(if (showDeliveryOptions) "Masquer les options de livraison" else "Options de livraison")
+            AgentPanelDisclosure("Options de livraison", showDeliveryOptions) {
+                showDeliveryOptions = !showDeliveryOptions
             }
             if (showDeliveryOptions) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -203,6 +264,10 @@ fun AgentControlPanel(viewModel: MainViewModel) {
                     context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
                 }) { Text("Vérifier les autorisations Android") }
             }
+            AgentPanelDisclosure("Retours et mesures", showFeedbackDetails) {
+                showFeedbackDetails = !showFeedbackDetails
+            }
+            if (showFeedbackDetails) {
             Text("Tes retours", style = MaterialTheme.typography.titleMedium)
             Text("Retours mémorisés · ${viewModel.agentFeedbackSummary.period_days} jours",
                 style = MaterialTheme.typography.labelLarge)
@@ -276,8 +341,11 @@ fun AgentControlPanel(viewModel: MainViewModel) {
                     style = MaterialTheme.typography.bodySmall
                 )
             }
-            Text("Activité récente", style = MaterialTheme.typography.titleMedium)
-            Text("Responsabilités confiées", style = MaterialTheme.typography.titleMedium)
+            }
+            AgentPanelDisclosure("Responsabilités confiées", showResponsibilities) {
+                showResponsibilities = !showResponsibilities
+            }
+            if (showResponsibilities) {
             // Saisie manuelle repliée (usage expert) : le parcours principal est
             // la progression autonome, pas ce formulaire.
             var showManualResponsibility by remember { mutableStateOf(false) }
@@ -355,6 +423,14 @@ fun AgentControlPanel(viewModel: MainViewModel) {
                             Text(step.text, style = MaterialTheme.typography.bodySmall)
                         }
                     }
+                    responsibility.verified_result?.takeIf {
+                        responsibility.status == "completed" && it.isNotBlank()
+                    }?.let { result ->
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("Résultat obtenu", style = MaterialTheme.typography.labelMedium)
+                            Text(result, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (responsibility.status in setOf("planning", "active", "waiting_for_user")) {
                             TextButton(
@@ -377,6 +453,11 @@ fun AgentControlPanel(viewModel: MainViewModel) {
                     }
                 }
             }
+            }
+            AgentPanelDisclosure("Mode local et activité récente", showLocalAndActivity) {
+                showLocalAndActivity = !showLocalAndActivity
+            }
+            if (showLocalAndActivity) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Réflexes locaux hors ligne", modifier = Modifier.weight(1f))
                 Switch(checked = viewModel.localFallbackEnabled, onCheckedChange = { enabled ->
@@ -417,6 +498,7 @@ fun AgentControlPanel(viewModel: MainViewModel) {
                     Text("Échec après ${job.attempts} tentative(s) : ${job.error_code ?: "indisponibilité"}")
                     OutlinedButton(onClick = { viewModel.retryAgentJob(job.id) }, enabled = viewModel.cloudAgentEnabled) { Text("Réessayer ce travail") }
                 }
+            }
             }
         }
     }

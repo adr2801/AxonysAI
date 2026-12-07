@@ -8,8 +8,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
@@ -32,13 +30,15 @@ import androidx.compose.ui.unit.dp
 import com.axonys.ai.ui.components.AxonConfirmForm
 import com.axonys.ai.ui.components.AxonysEmptyState
 import com.axonys.ai.ui.components.AxonysScreenTitle
-import com.axonys.ai.ui.components.AxonysStatusChip
-import com.axonys.ai.ui.components.proposalStatusLabel
-import com.axonys.ai.ui.components.proposalStatusTone
+import com.axonys.ai.ui.components.ProposalCard
 
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
-fun DecisionsScreen(viewModel: MainViewModel, onDismiss: () -> Unit) {
+fun DecisionsScreen(
+    viewModel: MainViewModel,
+    onDismiss: () -> Unit,
+    onOpenPriorities: (String) -> Unit = {}
+) {
     var query by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf("all") }
     val normalized = spotlightFold(query.trim())
@@ -78,8 +78,7 @@ fun DecisionsScreen(viewModel: MainViewModel, onDismiss: () -> Unit) {
                 "all" to "Toutes",
                 "awaiting_confirmation" to "À décider",
                 "completed" to "Faites",
-                "rejected" to "Refusées",
-                "execution_unknown" to "À vérifier"
+                "rejected" to "Refusées"
             ).forEach { (value, label) ->
                 FilterChip(selected = filter == value, onClick = { filter = value }, label = { Text(label) })
             }
@@ -114,49 +113,52 @@ fun DecisionsScreen(viewModel: MainViewModel, onDismiss: () -> Unit) {
         } else {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(decisions, key = { it.id }) { proposal ->
-                    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-                        Row(Modifier.fillMaxWidth()) {
-                            Text(
-                                proposalDisplayTitle(proposal.type, proposal.arguments),
-                                modifier = Modifier.weight(1f),
-                                style = MaterialTheme.typography.bodyLarge
-                            )
-                            AxonysStatusChip(
-                                text = proposalStatusLabel(proposal.status),
-                                tone = proposalStatusTone(proposal.status)
-                            )
-                        }
-                        // Bouton "Confirmer" pour propositions AXON en attente
-                        if (proposal.status == "awaiting_confirmation" && viewModel.axonProposals.any { it.id == proposal.id }) {
-                            Spacer(Modifier.height(8.dp))
-                            androidx.compose.material3.FilledTonalButton(
-                                onClick = {
-                                    viewModel.openAxonConfirmForm(proposal)
-                                },
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text("Confirmer")
-                            }
-                        }
-                        proposal.result_summary?.takeIf { it.isNotBlank() }?.let {
-                            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
+                    val isAxon = viewModel.axonProposals.any { it.id == proposal.id }
+                    ProposalCard(
+                        title = proposalDisplayTitle(proposal.type, proposal.arguments),
+                        text = proposal.arguments.proposalText("proposal_text")
+                            ?: proposal.arguments.proposalText("summary"),
+                        reason = proposal.arguments.proposalText("reason"),
+                        status = proposal.status,
+                        pending = proposal.status == "awaiting_confirmation",
+                        confirmable = isAxon,
+                        isAxon = isAxon,
+                        confirmEnabled = true,
+                        confirming = viewModel.confirmingActionProposalFor == proposal.id,
+                        onConfirm = { viewModel.openAxonConfirmForm(proposal) },
+                        onSnooze = {
+                            if (isAxon) viewModel.snoozeAxonProposal(proposal.id, 60)
+                            else viewModel.snoozeAgentProposal(proposal.id, 60)
+                        },
+                        onDismiss = {
+                            if (isAxon) viewModel.dismissAxonProposal(proposal.id)
+                            else viewModel.dismissAgentProposal(proposal.id)
+                        },
+                        resultSummary = proposal.result_summary,
+                        resultTaskId = proposal.arguments.proposalText("result_task_id"),
+                        onOpenPriorities = onOpenPriorities,
+                    )
                 }
             }
         }
     }
 
-    // Dialogue pour le formulaire de confirmation AXON
+    AxonProposalConfirmDialog(viewModel)
+}
+
+@Composable
+internal fun AxonProposalConfirmDialog(viewModel: MainViewModel) {
     viewModel.axonConfirmState?.let { state ->
         AlertDialog(
             onDismissRequest = { viewModel.closeAxonConfirmForm() },
             title = { Text(state.uiSchema.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) },
             text = {
+                // Pas de verticalScroll ici : AxonConfirmForm défile déjà en
+                // interne (Surface -> Column.verticalScroll). Un second scroll
+                // vertical imbriqué recevrait une hauteur infinie et planterait.
                 Column(Modifier
                     .fillMaxWidth()
                     .padding(16.dp)
-                    .verticalScroll(rememberScrollState())
                 ) {
                     if (state.uiSchema.description.isNotBlank()) {
                         Text(state.uiSchema.description, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -168,7 +170,7 @@ fun DecisionsScreen(viewModel: MainViewModel, onDismiss: () -> Unit) {
                             viewModel.confirmAxonProposal(state.proposal.id, arguments)
                         },
                         onDismiss = { viewModel.closeAxonConfirmForm() },
-                        isLoading = false
+                        isLoading = viewModel.confirmingActionProposalFor == state.proposal.id
                     )
                 }
             },

@@ -248,6 +248,12 @@ fun AxonysScreen(
         lastMessageLength
     ) {
         val messages = viewModel.chatVisibleMessages
+        if (viewModel.pendingChatProposalFocusId != null) {
+            lastKnownSize = messages.size
+            lastThread = threadId
+            arrivedAtBottom = true
+            return@LaunchedEffect
+        }
         if (messages.isEmpty()) {
             lastKnownSize = 0
             lastThread = threadId
@@ -449,10 +455,23 @@ fun AxonysScreen(
                     onUndoDeletedMessage = viewModel::restoreDeletedMessage,
                     onPrepareProposal = { viewModel.generateStepsForProposal(it) },
                     onRegenerateProposal = viewModel::regenerateStepsForProposal,
-                    onConfirmProposal = viewModel::confirmTaskBreakdownProposal,
-                    onDismissProposal = viewModel::dismissAgentProposal,
-                    onSnoozeProposal = viewModel::snoozeAgentProposal,
-                    onFeedbackProposal = viewModel::sendProposalFeedback,
+                    onConfirmProposal = { proposalId ->
+                        val axonProposal = viewModel.axonProposals.firstOrNull { it.id == proposalId }
+                        if (axonProposal != null) viewModel.openAxonConfirmForm(axonProposal)
+                        else viewModel.confirmTaskBreakdownProposal(proposalId)
+                    },
+                    onDismissProposal = { proposalId ->
+                        if (viewModel.axonProposals.any { it.id == proposalId }) viewModel.dismissAxonProposal(proposalId)
+                        else viewModel.dismissAgentProposal(proposalId)
+                    },
+                    onSnoozeProposal = { proposalId, minutes ->
+                        if (viewModel.axonProposals.any { it.id == proposalId }) viewModel.snoozeAxonProposal(proposalId, minutes)
+                        else viewModel.snoozeAgentProposal(proposalId, minutes)
+                    },
+                    onFeedbackProposal = { proposalId, label ->
+                        if (viewModel.axonProposals.any { it.id == proposalId }) viewModel.feedbackAxonProposal(proposalId, label)
+                        else viewModel.sendProposalFeedback(proposalId, label)
+                    },
                     proposalFeedbackPending = viewModel.proposalFeedbackPending,
                     proposalFeedbackRecorded = viewModel.proposalFeedbackRecorded,
                     onUndoProposal = viewModel::undoAgentProposal,
@@ -476,7 +495,9 @@ fun AxonysScreen(
                     onDiscardDraft = viewModel::discardWorkspaceDraft,
                     onPushDraft = viewModel::pushGmailDraft,
                     onSendDraft = viewModel::sendGmailDraft,
-                    onRetryPending = viewModel::flushPendingMessages
+                    onRetryPending = viewModel::flushPendingMessages,
+                    targetProposalId = viewModel.pendingChatProposalFocusId,
+                    onTargetProposalShown = viewModel::clearFocusedChatProposal
                 )
             }
 
@@ -560,6 +581,7 @@ fun AxonysScreen(
             }
         }
     }
+    AxonProposalConfirmDialog(viewModel)
 }
 
 /** Tiroir global (toutes les pages) : destinations, état agent, compte. */

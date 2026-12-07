@@ -44,6 +44,7 @@ data class AxonysChatMessage(
     val id: String? = UUID.randomUUID().toString(),
     val serverId: Int? = null,
     val isAgentProposal: Boolean = false,
+    val isAxonProposal: Boolean = false,
     val agentProposalId: String? = null,
     val agentProposalType: String? = null,
     val agentProposalExpiresAt: String? = null,
@@ -88,6 +89,7 @@ data class AxonysChatMessage(
         if (id != other.id) return false
         if (serverId != other.serverId) return false
         if (isAgentProposal != other.isAgentProposal) return false
+        if (isAxonProposal != other.isAxonProposal) return false
         if (agentProposalId != other.agentProposalId) return false
         if (agentProposalType != other.agentProposalType) return false
         if (agentProposalExpiresAt != other.agentProposalExpiresAt) return false
@@ -119,6 +121,7 @@ data class AxonysChatMessage(
         result = 31 * result + (id?.hashCode() ?: 0)
         result = 31 * result + (serverId?.hashCode() ?: 0)
         result = 31 * result + isAgentProposal.hashCode()
+        result = 31 * result + isAxonProposal.hashCode()
         result = 31 * result + (agentProposalId?.hashCode() ?: 0)
         result = 31 * result + (agentProposalType?.hashCode() ?: 0)
         result = 31 * result + (agentProposalExpiresAt?.hashCode() ?: 0)
@@ -199,6 +202,64 @@ fun mergeThreadHistories(
         merged.add(at, msg)
     }
     return merged
+}
+
+/** Nombre de briefings distincts conservés dans le fil local « briefing ». */
+const val BRIEFING_HISTORY_LIMIT = 14
+
+/** Clé de comparaison d'un briefing : les copies injectées au clic portent
+ *  « 🔔 **titre** » devant le même contenu que la copie propre du worker.
+ *  On neutralise ces marqueurs pour reconnaître les doublons exacts. */
+fun briefingTextKey(value: Any?): String = (value as? String).orEmpty()
+    .replace("🔔", " ")
+    .replace("**", " ")
+    .replace(Regex("\\s+"), " ")
+    .trim()
+
+private val INJECTED_BRIEFING = Regex(
+    "^\\s*🔔\\s*\\*\\*(.*?)\\*\\*\\s*\\n?(.*)$",
+    RegexOption.DOT_MATCHES_ALL
+)
+
+/** Retire l'habillage « 🔔 **titre** » des anciennes copies injectées pour
+ *  retrouver le texte d'un briefing cloud (« titre », ligne vide, corps). */
+fun cleanBriefingText(value: String): String {
+    val match = INJECTED_BRIEFING.find(value) ?: return value
+    val title = match.groupValues[1].trim()
+    val body = match.groupValues[2].trim()
+    return if (body.isBlank()) title else "$title\n\n$body"
+}
+
+/**
+ * Ne garde qu'une copie par texte de briefing (la plus récente) et borne
+ * l'historique aux [keep] derniers messages. Les messages utilisateur sont
+ * conservés tels quels. Les copies « 🔔 » cèdent leur place au texte propre
+ * quand il existe, sans changer la position du message le plus récent.
+ */
+fun dedupeBriefingMessages(
+    messages: List<AxonysChatMessage>,
+    keep: Int = BRIEFING_HISTORY_LIMIT
+): List<AxonysChatMessage> {
+    if (messages.isEmpty()) return messages
+    val lastIndexByKey = LinkedHashMap<String, Int>()
+    val cleanTextByKey = HashMap<String, String>()
+    messages.forEachIndexed { index, message ->
+        if (message.isUser) return@forEachIndexed
+        val text = (message.text as? String).orEmpty()
+        val key = briefingTextKey(text)
+        if (key.isBlank()) return@forEachIndexed
+        lastIndexByKey[key] = index
+        if (!text.trimStart().startsWith("🔔")) cleanTextByKey[key] = text
+    }
+    val deduped = messages.mapIndexedNotNull { index, message ->
+        if (message.isUser) return@mapIndexedNotNull message
+        val text = (message.text as? String).orEmpty()
+        val key = briefingTextKey(text)
+        if (key.isBlank() || lastIndexByKey[key] != index) return@mapIndexedNotNull null
+        val clean = cleanTextByKey[key] ?: cleanBriefingText(text)
+        if (clean != text) message.copy(text = clean) else message
+    }
+    return if (keep > 0 && deduped.size > keep) deduped.takeLast(keep) else deduped
 }
 
 /** Instant d'ordre d'un message : serveur, sinon création locale, sinon
@@ -358,7 +419,8 @@ data class AgentNotificationItem(
     val type: String,
     val title: String,
     val message: String,
-    val created_at: String? = null
+    val created_at: String? = null,
+    val responsibility_id: String? = null
 )
 
 data class AgentNotificationsResponse(val notifications: List<AgentNotificationItem>)
@@ -406,7 +468,7 @@ data class AxonProposal(
     val title: String? = null,
     val summary: String? = null,
     val reason: String? = null,
-    val status: String,           // awaiting_confirmation, accepted, execution_unknown, executed, failed, rejected, expired
+    val status: String,           // awaiting_confirmation, executed, failed, rejected, expired
     val expires_at: String?,
     val created_at: String?,
     val executed_at: String? = null,
@@ -522,6 +584,7 @@ fun AxonProposal.toAgentProposalItem(): AgentProposalItem {
         title?.takeIf { it.isNotBlank() }?.let { put("title", it) }
         summary?.takeIf { it.isNotBlank() }?.let { put("summary", it) }
         reason?.takeIf { it.isNotBlank() }?.let { put("reason", it) }
+        result?.get("task_id")?.let { put("result_task_id", it) }
     }
     return AgentProposalItem(
         id = id,
@@ -534,11 +597,43 @@ fun AxonProposal.toAgentProposalItem(): AgentProposalItem {
             "dismissed" -> "rejected"
             else -> status
         },
-        result_summary = summary?.takeIf { it.isNotBlank() },
+        result_summary = when (status) {
+            "executed" -> axonResultSummary(result)
+            "failed" -> error?.takeIf { it.isNotBlank() } ?: "Action non réalisée."
+            "execution_unknown" -> "Résultat à vérifier avant toute nouvelle tentative."
+            else -> null
+        },
         expires_at = expires_at,
         created_at = created_at
     )
 }
+
+/** Compte uniquement les décisions réellement présentes dans le fil affiché. */
+fun awaitingDecisionCount(visibleMessages: List<AxonysChatMessage>): Int =
+    visibleMessages.count {
+        it.isAgentProposal && it.agentProposalStatus == "awaiting_confirmation"
+    }
+
+/** Dernière décision affichée dans le fil, pour un saut depuis le résumé. */
+fun latestPendingDecisionId(visibleMessages: List<AxonysChatMessage>): String? =
+    visibleMessages.lastOrNull {
+        it.isAgentProposal && it.agentProposalStatus == "awaiting_confirmation"
+    }?.agentProposalId
+
+/** Résultat humain d'une action AXON. Les identifiants restent des liens internes. */
+fun axonResultSummary(result: Map<String, Any?>? = null): String = when {
+    result?.containsKey("task_id") == true -> "Tâche créée dans Priorités."
+    result?.containsKey("event_id") == true -> "Événement créé dans le calendrier."
+    result?.containsKey("draft_id") == true -> "Brouillon créé."
+    result?.containsKey("fact_id") == true -> "Mémoire mise à jour."
+    result?.containsKey("results") == true -> "Résultats de recherche prêts."
+    else -> "Action réalisée."
+}
+
+fun Any?.asAxonResultMap(): Map<String, Any?>? =
+    (this as? Map<*, *>)?.entries?.mapNotNull { (key, value) ->
+        (key as? String)?.let { it to value }
+    }?.toMap()
 
 /**
  * Titre humain d'une proposition par type (chat compact + inbox partagent
@@ -732,6 +827,32 @@ fun proposalFeedVisible(
     return expires.isAfter(now)
 }
 
+/** Renvoie le lien de discussion du dernier résultat d'une veille seulement s'il est encore visible. */
+fun latestVisibleWebWatchProposalId(
+    watchId: String,
+    proposals: List<AgentProposalItem>,
+    now: java.time.Instant = java.time.Instant.now()
+): String? {
+    if (watchId.isBlank()) return null
+    val latestResult = proposals.firstOrNull {
+        it.type == "web_digest" && it.arguments.proposalText("watch_id") == watchId
+    } ?: return null
+    return latestResult.takeIf { proposalFeedVisible(it, now) }?.id
+}
+
+/** Index d'un message dans la LazyColumn du chat (en-têtes et espaces inclus). */
+fun chatMessageListItemIndex(
+    messageIndex: Int,
+    messageCount: Int,
+    hasUndoCard: Boolean,
+    isLoading: Boolean
+): Int? {
+    if (messageIndex !in 0 until messageCount) return null
+    val leadingItems = 1 + (if (hasUndoCard) 1 else 0) +
+        (if (messageCount <= 3 && !isLoading) 1 else 0)
+    return leadingItems + messageIndex
+}
+
 /**
  * Libellés humains des retours : jamais d'identifiants techniques
  * (email_follow_up, wrong_source…) face à l'utilisateur. Inconnu = tel quel.
@@ -769,7 +890,6 @@ fun agentProposalOutcomeLabel(status: String): String = when (status) {
     "expired" -> "Expirées"
     "completed" -> "Terminées"
     "failed" -> "Échouées"
-    "execution_unknown" -> "À vérifier"
     else -> status
 }
 
@@ -912,6 +1032,7 @@ data class UsageBudget(
     val bonus_budget: Double = 0.0,
     val budget_reserved: Double = 0.0,
     val budget_consumed: Double = 0.0,
+    val purchased_consumed: Double = 0.0,
     val budget_available: Double = 100.0,
     val usage_percent: Double = 0.0,
     val period_start: String = "",
@@ -962,6 +1083,7 @@ data class CreateResponsibilityRequest(
     val idempotency_key: String
 )
 data class ResponsibilityStepUpdateRequest(val completed: Boolean)
+data class ResponsibilityAnswerRequest(val answer: String)
 data class AgentResponsibility(
     val id: String,
     val title: String,
@@ -974,14 +1096,20 @@ data class AgentResponsibility(
     val created_at: String? = null,
     val updated_at: String? = null,
     val completed_at: String? = null,
-    val events: List<AgentResponsibilityEvent> = emptyList()
+    val events: List<AgentResponsibilityEvent> = emptyList(),
+    val verified_result: String? = null,
+    val waiting_reason: String? = null
 )
 data class AgentResponsibilityStep(val id: String, val text: String, val completed: Boolean = false)
 data class AgentResponsibilityEvent(val type: String, val summary: String, val created_at: String? = null)
 data class AgentReadinessResponse(val status: String, val background_enabled: Boolean,
-    val shadow_mode: Boolean, val delivery_enabled: Boolean)
+    val shadow_mode: Boolean, val delivery_enabled: Boolean,
+    val proactive_reasoning_enabled: Boolean = false,
+    val proactive_reasoning_interval_hours: Int = 2,
+    val next_proactive_window_at: String? = null)
 data class AgentJobItem(val id: String, val type: String, val status: String, val attempts: Int,
-    val error_code: String? = null, val updated_at: String? = null, val skip_reason: String? = null, val shadow: String? = null)
+    val error_code: String? = null, val updated_at: String? = null, val skip_reason: String? = null,
+    val shadow: String? = null, val reason: String? = null, val proposals_created: String? = null)
 data class AgentHistoryItem(val id: String, val type: String, val title: String, val message: String,
     val status: String, val created_at: String? = null)
 data class GoogleOAuthStartResponse(val authorization_url: String)
@@ -1119,6 +1247,37 @@ fun formatRelativeTimestamp(iso: String?, nowMillis: Long = System.currentTimeMi
     }
     return formatMessageTimestamp(iso)
 }
+
+/** Prochaine exécution : délai futur lisible ; date invalide masquée, échéance passée signalée. */
+fun formatNextRunTimestamp(iso: String?, nowMillis: Long = System.currentTimeMillis()): String? {
+    val targetMillis = parseIsoToMillis(iso) ?: return null
+    val remainingMillis = targetMillis - nowMillis
+    if (remainingMillis < 0) return "horaire dépassé"
+    val remainingMinutes = ((remainingMillis + 59_999) / 60_000).toInt()
+    if (remainingMinutes < 1) return "dans moins d’une min"
+    if (remainingMinutes < 60) return "dans $remainingMinutes min"
+    if (remainingMinutes < 24 * 60) {
+        val hours = remainingMinutes / 60
+        val minutes = remainingMinutes % 60
+        return if (minutes == 0) "dans $hours h" else "dans $hours h $minutes"
+    }
+    val target = java.util.Calendar.getInstance().apply { timeInMillis = targetMillis }
+    val today = java.util.Calendar.getInstance().apply { timeInMillis = nowMillis }
+    val tomorrow = (today.clone() as java.util.Calendar).apply {
+        add(java.util.Calendar.DAY_OF_YEAR, 1)
+    }
+    val sameDate = { first: java.util.Calendar, second: java.util.Calendar ->
+        first.get(java.util.Calendar.YEAR) == second.get(java.util.Calendar.YEAR) &&
+            first.get(java.util.Calendar.DAY_OF_YEAR) == second.get(java.util.Calendar.DAY_OF_YEAR)
+    }
+    if (sameDate(target, tomorrow)) {
+        val time = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
+            .format(java.util.Date(targetMillis))
+        return "demain à $time"
+    }
+    return formatMessageTimestamp(iso)
+}
+
 data class MemoryFact(val fact: String, val timestamp: String? = null)
 data class MemoryResponse(val facts: List<MemoryFact>)
 data class DeleteMemoryRequest(val fact: String, val user_id: String)
@@ -1272,7 +1431,8 @@ data class WorkspaceDraftItem(
     val created_at: String? = null,
     val updated_at: String? = null,
     val external_draft_id: String? = null,
-    val sent_at: String? = null
+    val sent_at: String? = null,
+    val summary: String? = null
 )
 data class WorkspaceDraftsResponse(val drafts: List<WorkspaceDraftItem> = emptyList())
 data class WorkspaceDraftResponse(val draft: WorkspaceDraftItem)
@@ -1444,6 +1604,19 @@ fun webWatchScheduleSummary(kind: String, hour: Int, minute: Int, weekday: Int?)
         .getOrElse(weekday ?: -1) { "?" }
     return "Chaque $day à $time"
 }
+
+/** Statut bref du dernier résultat d'une veille ; statut inconnu masqué. */
+fun webWatchResultStatusLabel(status: String?): String? = when (status) {
+    "awaiting_confirmation" -> "À examiner"
+    "accepted" -> "Confirmée"
+    "completed", "executed" -> "Traitée"
+    "failed" -> "Échec du traitement"
+    "rejected", "dismissed" -> "Écartée"
+    "snoozed" -> "Reportée"
+    "expired" -> "Expirée"
+    "undone" -> "Annulée"
+    else -> null
+}
 data class DayPlanRebuildRequest(
     val reason: String,
     val freed_start: String? = null,
@@ -1469,33 +1642,34 @@ data class IntegrationItem(
     val kind: String = "mcp",
     val name: String = "",
     val status: String = "disconnected", // connected / pending / paused / error / disconnected
-    val authType: String = "none", // none / bearer / oauth
-    val toolCount: Int = 0,
+    val auth_type: String = "none", // none / bearer / oauth
+    val tool_count: Int = 0,
     val connected: Boolean = false,
-    val workerEnabled: Boolean = false,
-    val lastCallAt: String? = null,
-    val lastError: String? = null,
-    val actionRequired: Boolean = false,
-    val catalogEntry: Map<String, Any?>? = null,
-    val iconResId: Int? = null // icône de placeholder si null (initiale du nom)
+    val worker_enabled: Boolean = false,
+    val last_call_at: String? = null,
+    val last_error: String? = null,
+    val action_required: Boolean = false,
+    val catalog_entry: Map<String, Any?>? = null,
+    val icon_res_id: Int? = null // icône de placeholder si null (initiale du nom)
 )
 data class IntegrationsResponse(val integrations: List<IntegrationItem> = emptyList())
 data class CapabilitiesResponse(
-    val workspaceConnected: Boolean = false,
-    val mcpOauthEnabled: Boolean = false,
-    val mcpWorkerEnabled: Boolean = false,
-    val catalogVersion: Int = 1
+    val workspace_connected: Boolean = false,
+    val mcp_oauth_enabled: Boolean = false,
+    val mcp_worker_enabled: Boolean = false,
+    val catalog_version: Int = 1
 )
 data class IntegrationCatalogEntry(
     val id: String = "",
     val kind: String = "mcp",
     val name: String = "",
     val description: String = "",
-    val connectorType: String = "",
+    val url: String = "",
+    val connector_type: String = "",
     val tools: List<String> = emptyList(),
-    val oauthRequired: Boolean = false,
+    val oauth_required: Boolean = false,
     val available: Boolean = true,
-    val catalogVersion: Int = 1
+    val catalog_version: Int = 1
 )
 data class IntegrationCatalogResponse(
     val catalog: List<IntegrationCatalogEntry> = emptyList(),
@@ -1664,6 +1838,7 @@ fun localWipeKeys(allKeys: Set<String>, ids: List<String>): Set<String> {
         ids.any { id ->
             key.startsWith("chat_history_${id}") ||
                 key.startsWith("briefing_displayed_${id}_") ||
+                key.startsWith("agent_notif_displayed_${id}_") ||
                 key.startsWith("cached_facts_${id}") ||
                 key.startsWith("cached_prefs_${id}")
         } || (key.startsWith("agent_notif_id_") && key != "agent_notif_id_counter")

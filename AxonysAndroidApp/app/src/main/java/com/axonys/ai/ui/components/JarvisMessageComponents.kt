@@ -9,6 +9,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -27,6 +28,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import kotlinx.coroutines.delay
@@ -126,7 +128,7 @@ fun FormattedMessage(
 }
 
 @Composable
-private fun MarkdownText(
+internal fun MarkdownText(
     text: String,
     modifier: Modifier,
     color: Color,
@@ -139,6 +141,55 @@ private fun MarkdownText(
             when (segment) {
                 is MarkdownSegment.Text -> MarkdownTextSegment(segment.value, color, onLongPress)
                 is MarkdownSegment.Table -> MarkdownTableView(segment.value, color)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun WebDigestReaderDialog(
+    title: String,
+    body: String,
+    sourceUrls: List<String>,
+    onDismiss: () -> Unit
+) {
+    val uriHandler = LocalUriHandler.current
+    val sources = sourceUrls.filter { it.startsWith("https://", ignoreCase = true) }.distinct()
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            modifier = Modifier.fillMaxWidth().fillMaxHeight(0.9f),
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surface
+        ) {
+            Column(modifier = Modifier.padding(20.dp)) {
+                Text(title, style = MaterialTheme.typography.titleLarge)
+                Spacer(modifier = Modifier.height(12.dp))
+                Column(
+                    modifier = Modifier.weight(1f).fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    MarkdownText(
+                        text = body,
+                        modifier = Modifier.fillMaxWidth(),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    if (sources.isNotEmpty()) {
+                        Text("Sources", style = MaterialTheme.typography.titleSmall)
+                        sources.forEachIndexed { index, url ->
+                            TextButton(onClick = { uriHandler.openUri(url) }) {
+                                Text("Ouvrir la source ${index + 1}")
+                            }
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    TextButton(onClick = onDismiss) { Text("Fermer") }
+                }
             }
         }
     }

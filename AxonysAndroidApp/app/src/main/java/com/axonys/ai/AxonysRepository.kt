@@ -540,6 +540,15 @@ class AxonysRepository() {
     suspend fun getAgentResponsibilities(identityToken: String) = safeApiCall {
         apiService.getAgentResponsibilities("Bearer $identityToken")
     }
+    suspend fun answerAgentResponsibility(
+        identityToken: String,
+        responsibilityId: String,
+        answer: String
+    ) = safeApiCall(retryCount = 0) {
+        apiService.answerAgentResponsibility(
+            "Bearer $identityToken", responsibilityId, ResponsibilityAnswerRequest(answer)
+        )
+    }
     suspend fun createAgentResponsibility(identityToken: String, request: CreateResponsibilityRequest) = safeApiCall(retryCount = 1) {
         apiService.createAgentResponsibility("Bearer $identityToken", request)
     }

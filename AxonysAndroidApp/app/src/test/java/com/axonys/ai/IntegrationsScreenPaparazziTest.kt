@@ -32,6 +32,7 @@ class IntegrationsScreenPaparazziTest {
                 ) {
                     IntegrationsScreen(
                         identityToken = "fake-token",
+                        loadData = false,
                         onClose = {},
                         onNavigateToPage = {},
                         onReconnect = {}
@@ -51,6 +52,7 @@ class IntegrationsScreenPaparazziTest {
                 ) {
                     IntegrationsScreen(
                         identityToken = "fake-token",
+                        loadData = false,
                         onClose = {},
                         onNavigateToPage = {},
                         onReconnect = {}

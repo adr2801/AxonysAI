@@ -229,9 +229,10 @@ fun SettingsScreen(
                 subtitle = "Compte, agent, données.",
                 modifier = Modifier.weight(1f)
             )
-            TextButton(onClick = { showAdvancedSettings = !showAdvancedSettings }) {
-                Text(if (showAdvancedSettings) "Simple" else "Avancé")
-            }
+            SettingsModeButton(
+                showAdvancedSettings = showAdvancedSettings,
+                onToggle = { showAdvancedSettings = !showAdvancedSettings }
+            )
         }
 
         SettingsBudgetSection(
@@ -348,6 +349,13 @@ fun SettingsScreen(
 }
 
 @Composable
+internal fun SettingsModeButton(showAdvancedSettings: Boolean, onToggle: () -> Unit) {
+    TextButton(onClick = onToggle) {
+        Text(if (showAdvancedSettings) "Revenir au simple" else "Options avancées")
+    }
+}
+
+@Composable
 private fun SettingsBudgetSection(
     usage: UsageBudget?,
     adsConfigured: Boolean,
@@ -375,7 +383,13 @@ private fun SettingsBudgetSection(
                 modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Budget IA utilisé" },
                 progress = { progress }
             )
-            AxonysCaption("Reste ${usage.budget_available.roundToInt()} % disponibles")
+            val monthlyAvailable = (usage.budget_limit + usage.bonus_budget - usage.budget_reserved - usage.budget_consumed)
+                .coerceAtLeast(0.0)
+            val purchasedAvailable = (usage.purchased_budget - usage.purchased_consumed).coerceAtLeast(0.0)
+            AxonysCaption("Budget mensuel restant : ${monthlyAvailable.roundToInt()} %")
+            if (usage.purchased_budget > 0) {
+                AxonysCaption("Crédits de tes packs : ${purchasedAvailable.roundToInt()} % restants")
+            }
             val planLabel = if (usage.plan == "plus") "Axonys Plus · 700 % de budget par mois"
                              else "Gratuit · 100 % de budget par mois"
             AxonysCaption(planLabel)
@@ -404,7 +418,7 @@ private fun SettingsBudgetSection(
                     if (usage.plan == "plus" && paidUntil != null) {
                         AxonysCaption("Période payée jusqu'au $paidUntil")
                     }
-                    AxonysCaption("Le budget se renouvelle chaque mois. Les crédits achetés s'ajoutent à ton compte.")
+                    AxonysCaption("Le quota mensuel et les bonus vidéo se renouvellent chaque mois. Les crédits achetés persistent jusqu'à leur consommation.")
                 }
             }
         }
@@ -529,29 +543,6 @@ fun SettingsCompteSection(
                 )
             }
 
-            // Contexte OS local : agenda du téléphone relayé au backend,
-            // fonctionne sans compte Google connecté.
-            val owner = axonysUserId?.takeIf { it.isNotBlank() }
-                ?: AgentSettingsOutbox.owner(LocalContext.current)
-            val prefsLocal = PrefsManager.getEncryptedPrefs(LocalContext.current)
-            val localCount = prefsLocal.getInt("local_context_last_count_$owner", 0)
-            val localSync = prefsLocal.getLong("local_context_last_sync_$owner", 0L)
-            if (localCount > 0 || localSync > 0) {
-                Spacer(modifier = Modifier.height(AxonysSpacing.md))
-                AxonysDivider()
-                Spacer(modifier = Modifier.height(AxonysSpacing.md))
-                AxonysCaption(text = "Contexte OS local")
-                val syncLabel = if (localSync > 0L) {
-                    java.time.Instant.ofEpochMilli(localSync)
-                        .atZone(java.time.ZoneId.systemDefault())
-                        .toLocalDateTime()
-                        .toString().take(16)
-                } else "jamais"
-                AxonysCaption(
-                    text = "$localCount événement(s) du calendrier téléphone "
-                        + "relayé(s) au backend • dernière sync : $syncLabel"
-                )
-            }
         }
     }
 }

@@ -21,14 +21,14 @@ import kotlinx.coroutines.launch
  * fois, jamais d'empilement. Le retour système le referme (géré dans
  * MainScreen avant le tiroir et le journal de navigation).
  */
-enum class AxonysOverlay { SUIVIS, MEMORY, SPOTLIGHT, DECISIONS, CONNECTEURS }
+enum class AxonysOverlay { SUIVIS, MEMORY, DECISIONS, CONNECTEURS }
 
 @Composable
 fun AxonysOverlayHost(
     viewModel: MainViewModel,
     currentUserId: String,
-    onOpenPriorities: () -> Unit,
-    onOpenChat: () -> Unit,
+    onOpenPriorities: (String?) -> Unit,
+    onOpenChatProposal: (String) -> Unit = {},
     onReconnect: () -> Unit = {},
     // Appliqué APRÈS le fond : les marges système réduisent la zone utile
     // mais le fond opaque couvre toujours tout l'écran.
@@ -38,11 +38,16 @@ fun AxonysOverlayHost(
     val repository = remember { AxonysRepository() }
     val context = LocalContext.current
     var integrationsToken by remember { mutableStateOf<String?>(null) }
+    var integrationsTokenLoading by remember { mutableStateOf(true) }
     
     // Récupère un token d'identité frais pour l'écran Connecteurs
-    LaunchedEffect(viewModel) {
-        val token = AuthManager.getFreshIdentityToken(context)
-        integrationsToken = token
+    LaunchedEffect(viewModel, overlay) {
+        integrationsTokenLoading = true
+        try {
+            integrationsToken = AuthManager.getFreshIdentityToken(context)
+        } finally {
+            integrationsTokenLoading = false
+        }
     }
 
     Box(
@@ -54,6 +59,7 @@ fun AxonysOverlayHost(
             AxonysOverlay.SUIVIS -> SuivisScreen(
                 viewModel,
                 initialSegment = viewModel.suivisSegment,
+                onOpenChatProposal = onOpenChatProposal,
                 onDismiss = viewModel::closeOverlay
             )
             AxonysOverlay.MEMORY -> MemoryExplorerScreen(
@@ -70,28 +76,21 @@ fun AxonysOverlayHost(
                     }
                 }
             )
-            AxonysOverlay.SPOTLIGHT -> SpotlightScreen(
-                viewModel = viewModel,
-                onDismiss = viewModel::closeOverlay,
-                onOpenPriorities = {
-                    viewModel.closeOverlay()
-                    onOpenPriorities()
-                },
-                // F4c : les décisions vivent dans le fil, Spotlight y renvoie.
-                onOpenChat = {
-                    viewModel.closeOverlay()
-                    onOpenChat()
-                }
-            )
             AxonysOverlay.DECISIONS -> DecisionsScreen(
                 viewModel = viewModel,
-                onDismiss = viewModel::closeOverlay
+                onDismiss = viewModel::closeOverlay,
+                onOpenPriorities = { taskId ->
+                    viewModel.closeOverlay()
+                    onOpenPriorities(taskId)
+                }
             )
             AxonysOverlay.CONNECTEURS -> IntegrationsScreen(
                 identityToken = integrationsToken.orEmpty(),
+                identityTokenLoading = integrationsTokenLoading,
                 onClose = { viewModel.closeOverlay() },
                 onNavigateToPage = { viewModel.closeOverlay() },
-                onReconnect = onReconnect
+                onReconnect = onReconnect,
+                refreshSignal = viewModel.connectorRefreshCounter
             )
         }
     }

@@ -12,14 +12,10 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
-import androidx.core.content.edit
 import androidx.work.CoroutineWorker
-import com.google.gson.Gson
-import com.google.gson.reflect.TypeToken
 import androidx.work.WorkerParameters
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import retrofit2.HttpException
 import java.io.IOException
@@ -45,10 +41,10 @@ class BriefingWorker(context: Context, parameters: WorkerParameters) : Coroutine
             // Flush any pending outbox changes before fetching notifications
             AgentSettingsOutbox.flush(applicationContext, owner, identityToken)
 
-            // Nettoyage owner-scoped de l'onglet briefing : ne garde que les N
-            // derniers briefings du fil "briefing" pour ce compte, afin
-            // d'éviter l'accumulation indéfinie des anciens résumés.
-            cleanupOldBriefings(applicationContext, owner)
+            // Nettoyage owner-scoped de l'onglet briefing : déduplique les
+            // copies exactes et ne garde que les N derniers briefings de ce
+            // compte, afin d'éviter l'accumulation indéfinie des anciens résumés.
+            AgentBriefingThread.cleanup(applicationContext, owner)
 
             val prefs = PrefsManager.getEncryptedPrefs(applicationContext)
             if (prefs.getBoolean("agent_paused_$owner", false)) {
@@ -61,7 +57,7 @@ class BriefingWorker(context: Context, parameters: WorkerParameters) : Coroutine
 
             // Filter for briefing notifications not yet displayed
             val briefings = response.notifications.filter {
-                it.type == "morning_briefing" || it.type == "briefing_requested"
+                AgentBriefingThread.isBriefingType(it.type)
             }
 
             if (briefings.isEmpty()) {
@@ -88,10 +84,12 @@ class BriefingWorker(context: Context, parameters: WorkerParameters) : Coroutine
                 if (AgentSettingsOutbox.owner(applicationContext) != owner) return@withContext Result.success()
                 val displayedKey = "briefing_displayed_${owner}_${item.id}"
                 if (!prefs.getBoolean(displayedKey, false)) {
+                    val stored = AgentBriefingThread.append(applicationContext, owner, item)
+                    if (!stored) {
+                        Log.w(TAG, "Copie locale impossible pour ${item.id}, ack différé")
+                        continue
+                    }
                     showNotification(manager, channelId, owner, item)
-                    // Le briefing vit aussi dans l'onglet "briefing" : copie locale
-                    // écrite exactement une fois (garde displayedKey), jamais réécrite.
-                    appendBriefingToLocalThread(owner, item)
                     prefs.edit().putBoolean(displayedKey, true).commit()
                 }
                 // Acknowledge receipt so the cloud marks it as delivered
@@ -121,71 +119,6 @@ class BriefingWorker(context: Context, parameters: WorkerParameters) : Coroutine
         return if (runAttemptCount < 3) Result.retry() else Result.failure()
     }
 
-    private suspend fun cleanupOldBriefings(context: Context, owner: String) {
-        try {
-            val dao = AxonysDatabase.get(context).messageDao()
-            // Garde les MAX_BRIEFINGS_IN_THREAD derniers briefings du fil "briefing" pour ce compte.
-            val all = dao.observeMessages(owner, "briefing").first()
-            // observeMessages est déjà trié par timestamp ASC : les derniers éléments sont les plus récents.
-            val keepIds = all.takeLast(MAX_BRIEFINGS_IN_THREAD).map { it.localId }.toMutableSet()
-            if (keepIds.size < all.size) {
-                dao.deleteMissing(owner, "briefing", keepIds.toList())
-            }
-            // Idem pour la copie prefs (historique local chiffré, propre à ce compte).
-            val prefs = PrefsManager.getEncryptedPrefs(context)
-            val cacheKey = "chat_history_${owner}_briefing"
-            val existing: List<AxonysChatMessage> = prefs.getString(cacheKey, null)?.let { raw ->
-                try {
-                    Gson().fromJson(raw, object : TypeToken<List<AxonysChatMessage>>() {}.type)
-                } catch (_: Exception) {
-                    emptyList()
-                }
-            } ?: emptyList()
-            if (existing.size > MAX_BRIEFINGS_IN_THREAD) {
-                prefs.edit { putString(cacheKey, Gson().toJson(existing.takeLast(MAX_BRIEFINGS_IN_THREAD))) }
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "Briefing cleanup skipped: ${e.javaClass.simpleName}")
-        }
-    }
-
-    private suspend fun appendBriefingToLocalThread(owner: String, item: AgentNotificationItem) {
-        try {
-            val localId = "briefing-${item.id}"
-            val message = AxonysChatMessage(
-                text = "${item.title}\n\n${item.message}",
-                isUser = false,
-                id = localId
-            ).sanitize()
-            AxonysDatabase.get(applicationContext).messageDao().insert(
-                MessageEntity(
-                    localId = localId,
-                    serverId = null,
-                    threadId = "briefing",
-                    userId = owner,
-                    text = (message.text as String?) ?: "",
-                    isUser = false,
-                    isError = false,
-                    imageResult = null
-                )
-            )
-            val prefs = PrefsManager.getEncryptedPrefs(applicationContext)
-            val cacheKey = "chat_history_${owner}_briefing"
-            val existing: List<AxonysChatMessage> = prefs.getString(cacheKey, null)?.let { raw ->
-                try {
-                    Gson().fromJson(raw, object : TypeToken<List<AxonysChatMessage>>() {}.type)
-                } catch (_: Exception) {
-                    emptyList()
-                }
-            } ?: emptyList()
-            if (existing.none { it.id == localId }) {
-                prefs.edit { putString(cacheKey, Gson().toJson((existing + message).takeLast(50))) }
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "Briefing local append skipped: ${e.javaClass.simpleName}")
-        }
-    }
-
     private fun showNotification(
         manager: NotificationManager,
         channelId: String,
@@ -199,6 +132,7 @@ class BriefingWorker(context: Context, parameters: WorkerParameters) : Coroutine
             putExtra("notif_title", item.title)
             putExtra("notif_thread_id", "briefing")
             putExtra("notif_message", item.message)
+            putExtra("notif_id", item.id)
             putExtra("briefing_owner", owner)
         }
         val pendingIntent = PendingIntent.getActivity(
@@ -229,7 +163,6 @@ class BriefingWorker(context: Context, parameters: WorkerParameters) : Coroutine
     }
 
     private companion object {
-        private const val MAX_BRIEFINGS_IN_THREAD = 14
         const val TAG = "BriefingWorker"
     }
 }

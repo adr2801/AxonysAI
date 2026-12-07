@@ -31,26 +31,26 @@ class IntegrationModelsTest {
             kind = "mcp",
             name = "Sentry",
             status = "connected",
-            authType = "bearer",
-            toolCount = 2,
+            auth_type = "bearer",
+            tool_count = 2,
             connected = true,
-            workerEnabled = true,
-            lastCallAt = "2026-10-28T10:00:00Z",
-            lastError = null,
-            actionRequired = false,
-            catalogEntry = mapOf("tools" to listOf("list-issues", "get-event"))
+            worker_enabled = true,
+            last_call_at = "2026-10-28T10:00:00Z",
+            last_error = null,
+            action_required = false,
+            catalog_entry = mapOf("tools" to listOf("list-issues", "get-event"))
         )
         val json = Gson().toJson(item)
         val restored = Gson().fromJson(json, IntegrationItem::class.java)
         assertEquals(item.id, restored.id)
         assertEquals(item.name, restored.name)
         assertEquals(item.status, restored.status)
-        assertEquals(item.authType, restored.authType)
-        assertEquals(item.toolCount, restored.toolCount)
+        assertEquals(item.auth_type, restored.auth_type)
+        assertEquals(item.tool_count, restored.tool_count)
         assertEquals(item.connected, restored.connected)
-        assertEquals(item.workerEnabled, restored.workerEnabled)
-        assertEquals(item.lastCallAt, restored.lastCallAt)
-        assertEquals(item.actionRequired, restored.actionRequired)
+        assertEquals(item.worker_enabled, restored.worker_enabled)
+        assertEquals(item.last_call_at, restored.last_call_at)
+        assertEquals(item.action_required, restored.action_required)
     }
 
     @Test

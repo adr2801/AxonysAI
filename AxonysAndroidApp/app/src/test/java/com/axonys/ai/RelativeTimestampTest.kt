@@ -56,4 +56,30 @@ class RelativeTimestampTest {
         assertNull(formatRelativeTimestamp(""))
         assertNull(formatRelativeTimestamp("hier vers midi"))
     }
+
+    @Test
+    fun upcomingRunsUseFutureRelativeLabelsAndHideInvalidDates() {
+        val now = fixedNoonUtc()
+        assertEquals("dans 25 min", formatNextRunTimestamp(iso(now + 25 * 60_000), now))
+        assertEquals("dans 2 h 30", formatNextRunTimestamp(iso(now + 150 * 60_000), now))
+        assertEquals("horaire dépassé", formatNextRunTimestamp(iso(now - 1), now))
+        assertNull(formatNextRunTimestamp("not-a-date", now))
+        assertNull(formatNextRunTimestamp(null, now))
+    }
+
+    @Test
+    fun nextCalendarDayIsNamedInTheDeviceTimezone() {
+        val originalZone = TimeZone.getDefault()
+        try {
+            TimeZone.setDefault(TimeZone.getTimeZone("UTC"))
+            val now = isoToMillisForTest("2026-10-07T15:00:00Z")
+            val tomorrow = "2026-10-08T17:00:00Z"
+            assertEquals("demain à 17:00", formatNextRunTimestamp(tomorrow, now))
+        } finally {
+            TimeZone.setDefault(originalZone)
+        }
+    }
+
+    private fun isoToMillisForTest(value: String): Long =
+        java.time.Instant.parse(value).toEpochMilli()
 }

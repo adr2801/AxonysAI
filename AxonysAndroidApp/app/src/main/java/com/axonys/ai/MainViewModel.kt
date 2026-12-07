@@ -3,12 +3,16 @@ package com.axonys.ai
 import android.app.Application
 import android.app.Activity
 import android.app.DownloadManager
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.SystemClock
 import android.util.Base64
 import android.util.Log
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -55,6 +59,11 @@ import com.axonys.ai.OnboardingScreen
 import com.axonys.ai.ProfileSummaryScreen
 import com.axonys.ai.PermissionsScreen
 
+/** Cadence maximale de rafraîchissement du fil pendant le streaming SSE :
+ *  chaque token est accumulé (bon marché), mais l'état Compose n'est publié
+ *  qu'à ~20 Hz au lieu d'une recomposition par token. */
+private const val STREAM_UI_THROTTLE_MS = 50L
+
 data class AxonysUndoAction(
     val title: String,
     val onUndo: () -> Unit
@@ -90,6 +99,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** Envoie les événements du calendrier local au backend comme faits situationnels.
      *  Fonctionne sans compte Google connecté. Idempotent (upsert par source_reference). */
     fun sendLocalCalendarContext(identityToken: String) {
+        if (!LocalContextSync.hasExplicitCloudConsent(applicationContext)) return
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val events = contextCollector.getLocalCalendarEvents()
@@ -180,6 +190,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val triageSampleDao = AxonysDatabase.get(application).triageSampleDao()
     private val pendingMessageDeletionDao = AxonysDatabase.get(application).pendingMessageDeletionDao()
     private var messageObserver: Job? = null
+    private var briefingObserver: Job? = null
+    private var briefingObserverOwner: String? = null
     private val repository = AxonysRepository()
     private val adsRepository = AdMobAdsRepository()
     private val taskSyncMutex = Mutex()
@@ -247,10 +259,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * Valide un achat Google Play puis rafraîchit le budget affiché (plan, plafond).
      * `silent` = rejeu au démarrage : le plan est mis à jour sans message.
      */
-    fun verifyPurchase(productId: String, purchaseToken: String, identityToken: String, silent: Boolean = false) {
+    fun verifyPurchase(productIds: List<String>, purchaseToken: String, identityToken: String, silent: Boolean = false) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val response = repository.verifyGooglePurchase(identityToken, productId, purchaseToken)
+                // Un reçu Play peut contenir plusieurs produits : on le valide une fois,
+                // puis on consomme une seule fois le token s'il contient un pack de crédits.
+                val response = repository.verifyGooglePurchase(identityToken, productIds.first(), purchaseToken)
                 val usage = response.usage ?: repository.getAccountUsage(identityToken).usage
                 val duplicate = response.purchase["duplicate"] == true
                 withContext(Dispatchers.Main) {
@@ -267,10 +281,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 // rejeu silencieux ou en cas de doublon serveur). Les abonnements
                 // (Plus) ne sont pas consommés ; `BillingManager.restore` rejoue la
                 // consommation si elle échoue.
-                val isCredits = AxonysProduct.entries.any {
+                val creditProductId = productIds.firstOrNull { productId -> AxonysProduct.entries.any {
                     it.productId == productId && it.creditsPercent != null
-                }
-                if (isCredits) {
+                } }
+                if (creditProductId != null) {
                     val consumed = BillingRuntime.manager?.consumePurchaseSuspend(purchaseToken) ?: false
                     if (!consumed) {
                         // Le contenu a déjà été crédité côté serveur : on acquitte
@@ -280,7 +294,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             ?.acknowledgePurchaseSuspend(purchaseToken) ?: false
                         Log.w(
                             "Billing",
-                            "Consommation échouée pour $productId (acquitté=$acknowledged) — rejeu au prochain démarrage"
+                            "Consommation échouée pour $creditProductId (acquitté=$acknowledged) — rejeu au prochain démarrage"
                         )
                     }
                 }
@@ -338,10 +352,46 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     var localFallbackEnabled by mutableStateOf(
         prefs.getBoolean("local_fallback_enabled", false)
     )
+    var upcomingLocalCalendarEvent by mutableStateOf<LocalCalendarEvent?>(null)
+        private set
+    var localCalendarReadState by mutableStateOf(
+        if (localFallbackEnabled) LocalCalendarReadState.READING else LocalCalendarReadState.NOT_ENABLED
+    )
+        private set
+    private var localCalendarRefreshGeneration = 0
+
+    /** Lecture locale seule pour Aujourd’hui ; cette méthode ne transmet rien au backend. */
+    fun refreshUpcomingLocalCalendarEvent() {
+        val generation = ++localCalendarRefreshGeneration
+        val hasPermission = applicationContext.checkSelfPermission(Manifest.permission.READ_CALENDAR) ==
+            PackageManager.PERMISSION_GRANTED
+        if (!localFallbackEnabled || !hasPermission) {
+            upcomingLocalCalendarEvent = null
+            localCalendarReadState = if (localFallbackEnabled) {
+                LocalCalendarReadState.UNAVAILABLE
+            } else LocalCalendarReadState.NOT_ENABLED
+            return
+        }
+        localCalendarReadState = LocalCalendarReadState.READING
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = runCatching {
+                contextCollector.getLocalCalendarEvents().minByOrNull { it.start }
+            }
+            withContext(Dispatchers.Main) {
+                if (generation == localCalendarRefreshGeneration && localFallbackEnabled) {
+                    upcomingLocalCalendarEvent = result.getOrNull()
+                    localCalendarReadState = if (result.isSuccess) {
+                        LocalCalendarReadState.READY
+                    } else LocalCalendarReadState.UNAVAILABLE
+                }
+            }
+        }
+    }
 
     fun updateLocalFallbackEnabled(enabled: Boolean) {
         localFallbackEnabled = enabled
         prefs.edit { putBoolean("local_fallback_enabled", enabled) }
+        refreshUpcomingLocalCalendarEvent()
         val manager = androidx.work.WorkManager.getInstance(applicationContext)
         if (enabled) manager.enqueueUniquePeriodicWork("axonys_local_reflex", androidx.work.ExistingPeriodicWorkPolicy.UPDATE,
             androidx.work.PeriodicWorkRequestBuilder<AnticipationWorker>(15, java.util.concurrent.TimeUnit.MINUTES).build())
@@ -403,6 +453,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // Tap notification app ouverte : MainScreen bascule sur la Discussion.
     var requestChatOpen by mutableStateOf(0)
     var responsibilityPendingId by mutableStateOf<String?>(null)
+    var pendingResponsibilityAnswerId by mutableStateOf<String?>(null)
+        private set
     private var responsibilityRequestIdentity: String? = null
     private var responsibilityRequestKey: String? = null
     var agentProposals by mutableStateOf<List<AgentProposalItem>>(emptyList())
@@ -434,6 +486,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     var agentMcpActionsEnabled by mutableStateOf(false)
+    var axonActionsEnabled by mutableStateOf(false)
+    var focusedTaskId by mutableStateOf<Int?>(null)
+        private set
     var confirmingActionProposalFor by mutableStateOf<String?>(null)
     var generatedTaskSteps by mutableStateOf<Map<String, List<String>>>(emptyMap())
     // Brouillons de réponse e-mail prévisualisés (le Confirm crée ce texte exact).
@@ -485,6 +540,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     var mcpDiscovering by mutableStateOf(false)
     var mcpOAuthStarting by mutableStateOf(false)
     var mcpAdminError by mutableStateOf<String?>(null)
+    // Incrémenté à chaque retour OAuth MCP réussi : l'écran Connecteurs s'en
+    // sert pour recharger sa liste d'intégrations (sinon il reste figé).
+    var connectorRefreshCounter by mutableStateOf(0)
 
     fun refreshAdminStatus() {
         viewModelScope.launch(Dispatchers.IO) {
@@ -531,7 +589,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 withContext(Dispatchers.Main) {
                     mcpDiscoveredTools = result.tools
                     mcpAdminError = when (result.auth_required) {
-                        "oauth" -> "Ce serveur exige une connexion navigateur (OAuth) : pas encore pris en charge."
+                        "oauth" -> "Ce serveur exige une connexion navigateur (OAuth) : lance « Connecter » pour ouvrir la redirection."
                         "bearer" -> "Ce serveur exige une clé d'accès (Bearer) : renseigne-la puis redécouvre."
                         else -> if (result.tools.isEmpty()) "Aucun outil listé : URL ou auth à vérifier." else null
                     }
@@ -644,8 +702,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } catch (error: Exception) {
                 withContext(Dispatchers.Main) {
-                    mcpAdminError = if (error is retrofit2.HttpException && error.code() == 422) {
-                        "Ce serveur n'accepte pas la connexion OAuth."
+                    mcpAdminError = if (error is retrofit2.HttpException) {
+                        when (error.code()) {
+                            503 -> "OAuth non activé côté serveur (réglage opérateur : AGENT_MCP_OAUTH_ENABLED + redirection/clé)."
+                            422 -> "Ce serveur ne propose pas OAuth : une clé d'accès (Bearer) est requise."
+                            else -> "Connexion OAuth impossible (serveur ${error.code()}). Réessaie."
+                        }
                     } else {
                         "Connexion OAuth impossible. Réessaie."
                     }
@@ -839,7 +901,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         agentSettingsPending = true
         viewModelScope.launch {
             try {
-                withContext(Dispatchers.IO) { AgentSettingsOutbox.enqueue(applicationContext, owner, intent) }
+                val saved = withContext(Dispatchers.IO) {
+                    AgentSettingsOutbox.enqueue(applicationContext, owner, intent)
+                }
+                if (!saved) {
+                    agentSettingsPending = false
+                    agentStatusMessage = "Réglage non enregistré sur cet appareil. Réessaie après reconnexion."
+                    syncCloudAgentSettings()
+                    return@launch
+                }
                 AgentSettingsSyncWorker.enqueue(applicationContext)
                 syncCloudAgentSettings()
             } catch (error: Exception) {
@@ -917,6 +987,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     agentResponsibilities = responsibilities
                     agentProposals = response.proposals
                     axonProposals = axonResponse.proposals.map { it.toAgentProposalItem() }
+                    axonActionsEnabled = axonResponse.actions_enabled
                     agentFeedbackSummary = feedbackSummary
                     if (metrics != null) accountMetrics = metrics
                     if (workingProfile != null) agentWorkingProfile = workingProfile.profile
@@ -1168,6 +1239,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun prepareResponsibilityAnswer(responsibilityId: String) {
+        pendingResponsibilityAnswerId = runCatching {
+            UUID.fromString(responsibilityId).toString()
+        }.getOrNull()
+    }
+
     fun dismissAgentProposal(proposalId: String) {
         viewModelScope.launch(Dispatchers.IO) {
             val token = AuthManager.getFreshIdentityToken(applicationContext) ?: return@launch
@@ -1251,13 +1328,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun feedbackAxonProposal(proposalId: String, label: String) {
+        if (proposalFeedbackPending != null || proposalId in proposalFeedbackRecorded) return
         viewModelScope.launch(Dispatchers.IO) {
             val token = AuthManager.getFreshIdentityToken(applicationContext) ?: return@launch
+            withContext(Dispatchers.Main) { proposalFeedbackPending = proposalId }
             try {
                 repository.feedbackAxonProposal(token, proposalId, label)
+                withContext(Dispatchers.Main) {
+                    proposalFeedbackRecorded = proposalFeedbackRecorded + proposalId
+                    proposalFeedbackPending = null
+                }
                 refreshAgentActivity()
             } catch (error: Exception) {
-                withContext(Dispatchers.Main) { agentStatusMessage = "Impossible d'envoyer ton retour." }
+                withContext(Dispatchers.Main) {
+                    proposalFeedbackPending = null
+                    agentStatusMessage = "Impossible d'envoyer ton retour."
+                }
             }
         }
     }
@@ -1274,15 +1360,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Ouvre le formulaire de confirmation pour une proposition AXON. */
     fun openAxonConfirmForm(proposal: AgentProposalItem) {
+        if (confirmingActionProposalFor != null || axonConfirmState != null) return
         viewModelScope.launch(Dispatchers.IO) {
             val token = AuthManager.getFreshIdentityToken(applicationContext) ?: return@launch
+            withContext(Dispatchers.Main) { confirmingActionProposalFor = proposal.id }
             try {
                 val uiSchema = repository.getAxonUiSchema(token, proposal.type)
                 withContext(Dispatchers.Main) {
                     axonConfirmState = AxonConfirmState(proposal, uiSchema)
+                    confirmingActionProposalFor = null
                 }
             } catch (error: Exception) {
                 withContext(Dispatchers.Main) {
+                    confirmingActionProposalFor = null
                     agentStatusMessage = "Impossible de charger le formulaire."
                 }
             }
@@ -1296,21 +1386,69 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Confirme une proposition AXON avec les arguments remplis dans le formulaire. */
     fun confirmAxonProposal(proposalId: String, arguments: Map<String, Any?>) {
+        if (confirmingActionProposalFor != null) return
         viewModelScope.launch(Dispatchers.IO) {
             val token = AuthManager.getFreshIdentityToken(applicationContext) ?: return@launch
+            withContext(Dispatchers.Main) { confirmingActionProposalFor = proposalId }
             try {
-                repository.confirmAxonProposal(token, proposalId, arguments)
+                val execution = repository.confirmAxonProposal(token, proposalId, arguments)
+                val result = execution.result.asAxonResultMap()
                 withContext(Dispatchers.Main) {
                     axonConfirmState = null
                     axonProposals = axonProposals.map { p ->
-                        if (p.id == proposalId) p.copy(status = "executed") else p
+                        if (p.id == proposalId) p.copy(
+                            status = if (execution.status == "success") "completed" else "failed",
+                            arguments = if (result?.containsKey("task_id") == true) {
+                                p.arguments + ("result_task_id" to result["task_id"])
+                            } else p.arguments,
+                            result_summary = if (execution.status == "success") axonResultSummary(result)
+                                else "Action non réalisée."
+                        ) else p
                     }
-                    refreshAgentActivity()
+                    confirmingActionProposalFor = null
+                    agentStatusMessage = if (execution.status == "success") null
+                        else "L’action n’a pas abouti. Consulte son état avant de la relancer."
                 }
+                refreshAgentActivity(force = true)
             } catch (error: Exception) {
-                withContext(Dispatchers.Main) { agentStatusMessage = "Impossible de confirmer l'action." }
+                withContext(Dispatchers.Main) {
+                    axonConfirmState = null
+                    axonProposals = axonProposals.map { p ->
+                        if (p.id == proposalId) p.copy(
+                            status = "execution_unknown",
+                            result_summary = "Résultat à vérifier avant toute nouvelle tentative."
+                        ) else p
+                    }
+                    confirmingActionProposalFor = null
+                    agentStatusMessage = "Résultat à vérifier avant toute nouvelle tentative."
+                }
+                refreshAgentActivity(force = true)
             }
         }
+    }
+
+    /** Repère une tâche après resynchronisation owner-scoped. */
+    fun focusTask(rawTaskId: String) {
+        val taskId = rawTaskId.toIntOrNull() ?: return
+        focusedTaskId = taskId
+        syncTasks()
+    }
+
+    fun clearFocusedTask(taskId: Int) {
+        if (focusedTaskId == taskId) focusedTaskId = null
+    }
+
+    var pendingChatProposalFocusId by mutableStateOf<String?>(null)
+        private set
+
+    fun focusProposalInMainChat(proposalId: String) {
+        if (proposalId.isBlank()) return
+        pendingChatProposalFocusId = proposalId
+        if (currentThreadId != "main") loadThreadHistory("main")
+    }
+
+    fun clearFocusedChatProposal(proposalId: String) {
+        if (pendingChatProposalFocusId == proposalId) pendingChatProposalFocusId = null
     }
 
     fun sendProposalFeedback(proposalId: String, label: String) {
@@ -2595,14 +2733,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val axonysChatMessages: List<AxonysChatMessage>
         get() = threadMessages[currentThreadId] ?: emptyList()
 
-    private fun proposalToMessage(proposal: AgentProposalItem): AxonysChatMessage =
+    private fun proposalToMessage(
+        proposal: AgentProposalItem,
+        isAxonProposal: Boolean = false
+    ): AxonysChatMessage =
         AxonysChatMessage(
             // E1 : l'agent « parle » — la bulle porte la phrase, la barre
             // compacte tranchant est un composant (jamais du modèle).
-            text = proposalSpokenText(proposal.type, proposal.arguments),
+            text = if (isAxonProposal) {
+                "Action proposée : ${proposalDisplayTitle(proposal.type, proposal.arguments)}"
+            } else proposalSpokenText(proposal.type, proposal.arguments),
             isUser = false,
             id = "agent-proposal-${proposal.id}",
             isAgentProposal = true,
+            isAxonProposal = isAxonProposal,
             agentProposalId = proposal.id,
             agentProposalType = proposal.type,
             agentProposalExpiresAt = proposal.expires_at,
@@ -2615,7 +2759,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             agentProposalReversible = proposal.reversible
                 ?: (proposal.status == "completed"
                     && proposal.type in setOf("task_breakdown", "day_replan")),
-            canConfirmAgentProposal = agentMcpActionsEnabled && cloudAgentEnabled &&
+            canConfirmAgentProposal = if (isAxonProposal) {
+                axonActionsEnabled && cloudAgentEnabled
+            } else agentMcpActionsEnabled && cloudAgentEnabled &&
                 proposal.status == "awaiting_confirmation" &&
                 ((proposal.type == "task_breakdown" && taskRemindersEnabled) ||
                     (proposal.type == "calendar_agenda_prep" && calendarPreparationEnabled &&
@@ -2636,19 +2782,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val chatVisibleMessages: List<AxonysChatMessage>
         get() = chatDisplayMessages
 
+    /** Fusion mémoïsée : sans cache, ce getter refaisait filtre + tri +
+     *  conversion + parse d'instants à chaque lecture (huit lectures par
+     *  recomposition, plus une par frame de scroll). `derivedStateOf` ne le
+     *  recalcule que lorsque le fil, les propositions ou leurs états changent. */
+    private val mainChatDisplayMessagesState = derivedStateOf {
+        val messages = threadMessages["main"].orEmpty()
+        // Ancrage chronologique F4b : cartes intercalées à leur date de
+        // création (le pré-tri triage ne sert plus que de tiebreak entre
+        // cartes ex-aequo ou non datées). Le filtre triage reste actif,
+        // et E1 masque en attente expirée + tout ce qui est tranché.
+        val cards = (agentProposals.filter(::triageAcceptsProposal).map { it to false } +
+            axonProposals.map { it to true })
+            .filter { (proposal, _) -> proposalFeedVisible(proposal) }
+            .sortedByDescending { (proposal, _) -> triageScoreFor(proposal) }
+            .map { (proposal, isAxon) -> proposalToMessage(proposal, isAxon) }
+        mergeChatChronological(messages, cards)
+    }
+
+    val mainChatDisplayMessages: List<AxonysChatMessage>
+        get() = mainChatDisplayMessagesState.value
+
+    private val chatDisplayMessagesState = derivedStateOf {
+        if (currentThreadId != "main") axonysChatMessages else mainChatDisplayMessages
+    }
+
     val chatDisplayMessages: List<AxonysChatMessage>
-        get() {
-            val messages = axonysChatMessages
-            if (currentThreadId != "main") return messages
-            // Ancrage chronologique F4b : cartes intercalées à leur date de
-            // création (le pré-tri triage ne sert plus que de tiebreak entre
-            // cartes ex-aequo ou non datées). Le filtre triage reste actif,
-            // et E1 masque en attente expirée + tout ce qui est tranché.
-            val cards = agentProposals.filter(::triageAcceptsProposal)
-                .filter { proposalFeedVisible(it) }
-                .sortedByDescending { triageScoreFor(it) }.map(::proposalToMessage)
-            return mergeChatChronological(messages, cards)
-        }
+        get() = chatDisplayMessagesState.value
 
     var isLoading by mutableStateOf(false)
     // Sync d'historique en tâche de fond : n'affiche qu'un indicateur discret,
@@ -2873,8 +3033,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (cachedHistory != null) {
             try {
                 val cachedMsgs: List<AxonysChatMessage> = Gson().fromJson(cachedHistory, object : TypeToken<List<AxonysChatMessage>>() {}.type)
+                val cached = cachedMsgs.sanitize().let {
+                    if (threadId == AgentBriefingThread.THREAD_ID) dedupeBriefingMessages(it) else it
+                }
                 val updated = threadMessages.toMutableMap()
-                updated[threadId] = cachedMsgs.sanitize()
+                updated[threadId] = cached
                 threadMessages = updated
             } catch (e: Exception) {
                 Log.e("MainViewModel", "Erreur désérialisation cache local thread: ${e.message}")
@@ -2916,7 +3079,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         // la copie locale (Room + prefs) au lieu de l'écraser. On n'alerte
                         // que si même le local est vide (vrai thread vide ou souci de compte).
                         Log.w("MainViewModel", "Historique distant vide pour $threadId, copie locale conservée.")
-                        val hadLocal = threadMessages[threadId]?.isNotEmpty() == true
+                        val local = threadMessages[threadId].orEmpty()
+                        val cleaned = if (threadId == AgentBriefingThread.THREAD_ID) {
+                            dedupeBriefingMessages(local)
+                        } else local
+                        if (cleaned != local) {
+                            val localUpdated = threadMessages.toMutableMap()
+                            localUpdated[threadId] = cleaned
+                            threadMessages = localUpdated
+                            // Nettoyage du cache seulement : pas de deleteMissing
+                            // ici, une ligne Room plus récente que le cache ne doit
+                            // jamais être perdue.
+                            persistThread(threadId, cleaned, pruneMissing = false)
+                        }
+                        val hadLocal = cleaned.isNotEmpty()
                         if (!hadLocal) {
                             withContext(Dispatchers.Main) {
                                 agentStatusMessage = "Aucun historique pour ce fil. Vérifie ton compte si ça persiste."
@@ -2932,32 +3108,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     Log.i("MainViewModel", "Historique local: suppressions en attente=${pendingDeletes.size}")
                     val merged = mergeThreadHistories(threadMessages[threadId].orEmpty(), remoteMsgs, pendingDeletes)
-                    Log.i("MainViewModel", "Historique fusionné: ${merged.size} messages")
-                    updated[threadId] = merged
+                    // Le fil briefing peut contenir des dizaines de copies du
+                    // même ancien résumé (historique serveur + clics notif) :
+                    // une seule copie par texte, la plus récente.
+                    val history = if (threadId == AgentBriefingThread.THREAD_ID) {
+                        dedupeBriefingMessages(merged)
+                    } else merged
+                    Log.i("MainViewModel", "Historique fusionné: ${history.size} messages")
+                    updated[threadId] = history
                     threadMessages = updated
                     Log.i("MainViewModel", "Historique publié dans l'état: ${threadMessages[threadId]?.size ?: 0} messages")
-                    withContext(Dispatchers.IO) {
-                        // Upsert + retrait des disparus (pas de clear + insert :
-                        // le clear ré-horodatat tout le fil et brassait l'ordre).
-                        val owner = getUserId()
-                        merged.forEach { message ->
-                            val entity = message.toEntity(owner, threadId)
-                            runCatching {
-                                messageDao.upsertKeepTimestamp(
-                                    entity.localId, entity.serverId, entity.threadId, entity.userId,
-                                    entity.text, entity.isUser, entity.isError, entity.imageResult,
-                                    entity.sentAt, entity.pendingSend, entity.timestamp
-                                )
-                            }
-                        }
-                        runCatching {
-                            messageDao.deleteMissing(owner, threadId, merged.map { it.id ?: "" })
-                        }
-                    }
-                    // Mettre à jour le cache local sécurisé avec l'historique fusionné
-                    withContext(Dispatchers.IO) {
-                        prefs.edit { putString("chat_history_${getUserId()}_${threadId}", Gson().toJson(merged)) }
-                    }
+                    persistThread(threadId, history)
                 } catch (e: Exception) {
                     Log.e("MainViewModel", "Erreur historique: ${e.message}")
                 } finally {
@@ -3006,6 +3167,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val currentThread = currentThreadId
         
         val userMsg = AxonysChatMessage(text = prompt, isUser = true)
+        if (pendingResponsibilityAnswerId != null && imageUri == null &&
+            !hasValidatedInternet()
+        ) {
+            updateThreadMessages(currentThread, axonysChatMessages + userMsg)
+            agentStatusMessage = "Connexion requise pour transmettre ta précision au suivi. Réessaie quand tu es en ligne."
+            return
+        }
         if (imageUri == null && !hasValidatedInternet()) {
             // File d'envoi visible (textes seuls : une image n'est pas
             // persistable hors session) : le message reste affiché « en
@@ -3029,6 +3197,46 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         updateThreadMessages(currentThread, updatedWithUser)
 
         viewModelScope.launch {
+            val waitingResponsibilityId = pendingResponsibilityAnswerId
+            if (waitingResponsibilityId != null && imageUri == null) {
+                val token = withContext(Dispatchers.IO) {
+                    AuthManager.getFreshIdentityToken(applicationContext)
+                }
+                if (token == null) {
+                    agentStatusMessage = "Reconnecte ton compte pour transmettre ta précision."
+                } else {
+                    val answerResult = runCatching {
+                        withContext(Dispatchers.IO) {
+                            repository.answerAgentResponsibility(token, waitingResponsibilityId, prompt)
+                                .responsibility
+                        }
+                    }
+                    val latest = answerResult.getOrNull() ?: runCatching {
+                        withContext(Dispatchers.IO) {
+                            repository.getAgentResponsibilities(token).responsibilities
+                                .firstOrNull {
+                                    it.id == waitingResponsibilityId &&
+                                        it.status in setOf("active", "completed")
+                                }
+                        }
+                    }.getOrNull()
+                    if (latest != null) {
+                        pendingResponsibilityAnswerId = null
+                        agentResponsibilities = agentResponsibilities.map {
+                            if (it.id == waitingResponsibilityId) latest else it
+                        }
+                        agentStatusMessage = if (latest.status == "completed") {
+                            "Ce suivi est déjà terminé."
+                        } else {
+                            "Précision transmise. Le suivi reprend."
+                        }
+                    } else if (prompt.length > 240) {
+                        agentStatusMessage = "Ta précision dépasse 240 caractères. Résume-la puis réponds de nouveau au suivi."
+                    } else {
+                        agentStatusMessage = "Je n’ai pas pu transmettre la précision. Le suivi reste en attente ; réessaie d’y répondre."
+                    }
+                }
+            }
             // Google exige un nouveau consentement (détecté au refresh
             // précédent) : bannière « reconnecte » immédiate, sans attendre
             // l'échec des outils ni le texte du modèle.
@@ -3110,6 +3318,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
 
             var fullText = ""
+            // Dernière publication de l'état Compose pendant le flux : les
+            // tokens sont accumulés à chaque chunk, l'affichage suit à ~20 Hz.
+            var lastStreamUiAt = 0L
             val axonysMsgId = UUID.randomUUID().toString()
             val initialAxonysMsg = AxonysChatMessage(id = axonysMsgId, text = "", isUser = false, isThinking = true)
             
@@ -3169,26 +3380,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         return@collect
                     }
 
-                    if (chunk.sentiment != null) currentSentiment = chunk.sentiment
-                    
+                    // Accumule le token immédiatement (Gson est alloué par chunk, mais
+                    // string.append est bon marché ; le vrai coût est la recomposition).
                     if (!chunk.chunk.isNullOrEmpty()) {
-                        isToolRunning = false
                         fullText += chunk.chunk
-                        val updatedAxonysMsg = initialAxonysMsg.copy(text = fullText, isThinking = false,
-                            serverId = chunk.message_id ?: initialAxonysMsg.serverId)
-                        // Base vivante (pas la closure stale) : un sync tombé
-                        // pendant la génération ne se fait plus écraser.
-                        val liveBase = (threadMessages[currentThread] ?: updatedWithUser)
-                            .filter { it.id != axonysMsgId }
-                        val liveWithUser = if (liveBase.any { it.id == userMsg.id }) liveBase
-                            else liveBase + userMsg
-                        updateThreadMessages(currentThread, liveWithUser + updatedAxonysMsg, saveToDb = false)
+                        // Affichage progressif : le texte arrive réellement du
+                        // serveur (SSE natif), mais n'était publié qu'au `done`.
+                        // On met à jour la bulle en cours à cadence bornée.
+                        val now = SystemClock.elapsedRealtime()
+                        if (now - lastStreamUiAt >= STREAM_UI_THROTTLE_MS) {
+                            lastStreamUiAt = now
+                            val liveThread = threadMessages[currentThread] ?: emptyList()
+                            if (liveThread.any { it.id == axonysMsgId }) {
+                                updateThreadMessages(
+                                    currentThread,
+                                    liveThread.map {
+                                        if (it.id == axonysMsgId) it.copy(text = fullText) else it
+                                    },
+                                    saveToDb = false
+                                )
+                            }
+                        }
                     }
 
                     if (chunk.tool_use != null) {
                         isToolRunning = true
                         runningToolName = chunk.tool_use
-                        isOptimizing = false
                     }
 
                     if (chunk.done) {
@@ -3313,6 +3530,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** Persiste un fil fusionné dans Room puis dans le cache chiffré. */
+    private suspend fun persistThread(
+        threadId: String,
+        messages: List<AxonysChatMessage>,
+        pruneMissing: Boolean = true
+    ) {
+        val owner = getUserId()
+        withContext(Dispatchers.IO) {
+            // Upsert + retrait des disparus (pas de clear + insert :
+            // le clear ré-horodatat tout le fil et brassait l'ordre).
+            messages.forEach { message ->
+                val entity = message.toEntity(owner, threadId)
+                runCatching {
+                    messageDao.upsertKeepTimestamp(
+                        entity.localId, entity.serverId, entity.threadId, entity.userId,
+                        entity.text, entity.isUser, entity.isError, entity.imageResult,
+                        entity.sentAt, entity.pendingSend, entity.timestamp
+                    )
+                }
+            }
+            if (pruneMissing && messages.isNotEmpty()) {
+                runCatching {
+                    messageDao.deleteMissing(owner, threadId, messages.map { it.id ?: "" })
+                }
+            }
+            runCatching {
+                prefs.edit { putString("chat_history_${owner}_$threadId", Gson().toJson(messages)) }
+            }
+        }
+    }
+
     private fun observeLocalThread(threadId: String) {
         messageObserver?.cancel()
         val userId = getUserId()
@@ -3324,10 +3572,47 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     // ici ferait clignoter/disparaître la réponse.
                     if (threadId == currentThreadId && isLoading) return@collect
                     val updated = threadMessages.toMutableMap()
-                    updated[threadId] = entities.map { it.toMessage() }
+                    val messages = entities.map { it.toMessage() }
+                    updated[threadId] = if (threadId == AgentBriefingThread.THREAD_ID) {
+                        dedupeBriefingMessages(messages)
+                    } else messages
                     threadMessages = updated
                 }
             }
+        }
+    }
+
+    /**
+     * Alimente la carte « Bonjour » dès le démarrage : charge le cache local
+     * puis observe Room, sans changer l'onglet courant. Les briefings cloud
+     * sont désormais copiés dans Room par les workers ; sans cet observateur,
+     * la carte restait figée sur ce qui avait été chargé lors d'une visite
+     * précédente de l'onglet Briefing.
+     */
+    fun primeBriefingThread() {
+        val cached = loadCachedThread(AgentBriefingThread.THREAD_ID)
+        if (cached.isNotEmpty()) {
+            val updated = threadMessages.toMutableMap()
+            updated[AgentBriefingThread.THREAD_ID] = dedupeBriefingMessages(cached)
+            threadMessages = updated
+        }
+        val userId = getUserId()
+        if (briefingObserver?.isActive == true && briefingObserverOwner == userId) return
+        briefingObserver?.cancel()
+        briefingObserverOwner = userId
+        briefingObserver = viewModelScope.launch {
+            messageDao.observeMessages(userId, AgentBriefingThread.THREAD_ID).collect { entities ->
+                if (entities.isEmpty()) return@collect
+                val updated = threadMessages.toMutableMap()
+                updated[AgentBriefingThread.THREAD_ID] =
+                    dedupeBriefingMessages(entities.map { it.toMessage() })
+                threadMessages = updated
+            }
+        }
+        // Purge les dizaines de copies déjà stockées (Room + cache chiffré),
+        // même si l'utilisateur n'ouvre jamais l'onglet Briefing.
+        viewModelScope.launch(Dispatchers.IO) {
+            AgentBriefingThread.cleanup(applicationContext, userId)
         }
     }
 
@@ -3765,6 +4050,48 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateMessages(newMessages: List<AxonysChatMessage>) {
         updateThreadMessages(currentThreadId, newMessages)
+    }
+
+    /**
+     * Ajoute une notification au fil une seule fois. L'identifiant doit être
+     * stable (`briefing-<notification_id>`, `notif-<notification_id>`) : un
+     * clic, une rotation ou une recréation d'activité ne crée pas de doublon.
+     * Retourne true si un nouveau message a été ajouté.
+     */
+    fun appendNotificationMessage(threadId: String, messageId: String?, text: String): Boolean {
+        val normalized = text.trim()
+        if (normalized.isEmpty()) return false
+        val base = (threadMessages[threadId] ?: loadCachedThread(threadId)).let {
+            if (threadId == AgentBriefingThread.THREAD_ID) dedupeBriefingMessages(it) else it
+        }
+        val id = messageId?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+        if (base.any { it.id == id }) {
+            if (threadMessages[threadId] != base) {
+                val updated = threadMessages.toMutableMap()
+                updated[threadId] = base
+                threadMessages = updated
+            }
+            return false
+        }
+        val message = AxonysChatMessage(text = normalized, isUser = false, id = id).sanitize()
+        val next = base + message
+        updateThreadMessages(
+            threadId,
+            if (threadId == AgentBriefingThread.THREAD_ID) dedupeBriefingMessages(next) else next
+        )
+        return true
+    }
+
+    private fun loadCachedThread(threadId: String): List<AxonysChatMessage> {
+        val raw = prefs.getString("chat_history_${getUserId()}_$threadId", null) ?: return emptyList()
+        return try {
+            val messages: List<AxonysChatMessage> =
+                Gson().fromJson(raw, object : TypeToken<List<AxonysChatMessage>>() {}.type)
+            messages.sanitize()
+        } catch (e: Exception) {
+            Log.e("MainViewModel", "Erreur désérialisation cache local thread: ${e.message}")
+            emptyList()
+        }
     }
 
     fun syncTasks() {

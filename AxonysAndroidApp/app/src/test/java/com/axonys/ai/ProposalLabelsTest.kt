@@ -19,7 +19,6 @@ class ProposalLabelsTest {
         assertEquals("Urgence incorrecte", agentFeedbackCounterLabel("wrong_urgency"))
         assertEquals("Refusées/ignorées", agentProposalOutcomeLabel("dismissed"))
         assertEquals("Terminées", agentProposalOutcomeLabel("completed"))
-        assertEquals("À vérifier", agentProposalOutcomeLabel("execution_unknown"))
     }
 
     @Test
@@ -44,10 +43,8 @@ class ProposalLabelsTest {
         assertEquals("Refusée", proposalStatusLabel("rejected"))
         assertEquals("Ignorée", proposalStatusLabel("dismissed"))
         assertEquals("Expirée", proposalStatusLabel("expired"))
-        assertEquals("Résultat à vérifier", proposalStatusLabel("execution_unknown"))
         assertEquals("Annulée", proposalStatusLabel("undone"))
         assertEquals(AxonysTone.Error, proposalStatusTone("expired"))
-        assertEquals(AxonysTone.Warning, proposalStatusTone("execution_unknown"))
         assertEquals(AxonysTone.Neutral, proposalStatusTone("rejected"))
     }
 

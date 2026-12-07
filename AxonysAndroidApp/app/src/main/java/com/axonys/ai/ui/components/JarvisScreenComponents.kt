@@ -43,7 +43,9 @@ import com.axonys.ai.WorkspaceDraftItem
 import com.axonys.ai.formatRelativeTimestamp
 import com.axonys.ai.TaskDeadlineCodec
 import com.axonys.ai.calendarConfirmBlockedReason
+import com.axonys.ai.chatMessageListItemIndex
 import com.axonys.ai.proposalDisplayTitle
+import com.axonys.ai.proposalList
 import com.axonys.ai.proposalText
 import com.axonys.ai.proposalReceiptText
 import com.axonys.ai.proposalSpokenText
@@ -108,7 +110,9 @@ fun AxonysMessageList(
     onPushDraft: (String) -> Unit = {},
     onSendDraft: (String) -> Unit = {},
     // File d'envoi visible : tap sur un message en attente = réessayer.
-    onRetryPending: () -> Unit = {}
+    onRetryPending: () -> Unit = {},
+    targetProposalId: String? = null,
+    onTargetProposalShown: (String) -> Unit = {}
 ) {
     var showActionsFor by remember { mutableStateOf<AxonysChatMessage?>(null) }
     // Dialogue de saisie de l'événement relu (palier 1) : date + heures système.
@@ -119,9 +123,35 @@ fun AxonysMessageList(
     // E1 : par défaut tout est compact (bulle parlée + barre de décision,
     // ou reçu d'une ligne) ; la carte complète n'apparaît qu'en détail.
     var expandedProposalIds by remember { mutableStateOf(setOf<String>()) }
+    var highlightedTargetProposalId by remember { mutableStateOf<String?>(null) }
     var eventFormSummary by remember { mutableStateOf("") }
     var eventFormReschedule by remember { mutableStateOf<String?>(null) }
     val clipboardContext = LocalContext.current
+
+    LaunchedEffect(targetProposalId, messages, deletedMessageForUndo, isLoading) {
+        val targetId = targetProposalId ?: return@LaunchedEffect
+        val messageIndex = messages.indexOfFirst { it.agentProposalId == targetId }
+        val itemIndex = chatMessageListItemIndex(
+            messageIndex = messageIndex,
+            messageCount = messages.size,
+            hasUndoCard = deletedMessageForUndo != null,
+            isLoading = isLoading
+        ) ?: return@LaunchedEffect
+        repeat(30) {
+            if (listState.layoutInfo.totalItemsCount > itemIndex) {
+                highlightedTargetProposalId = targetId
+                val scrolled = runCatching { listState.animateScrollToItem(itemIndex) }.isSuccess
+                if (scrolled) {
+                    kotlinx.coroutines.delay(1800)
+                    if (highlightedTargetProposalId == targetId) highlightedTargetProposalId = null
+                    onTargetProposalShown(targetId)
+                }
+                return@LaunchedEffect
+            }
+            kotlinx.coroutines.delay(50)
+        }
+    }
+
     Box(Modifier.fillMaxSize()) {
       LazyColumn(
         state = listState,
@@ -142,8 +172,9 @@ fun AxonysMessageList(
         if (messages.size <= 3 && !isLoading) {
             item { Spacer(modifier = Modifier.fillParentMaxHeight(0.55f)) }
         }
-        val openResponsibilities = trackedResponsibilities.filter {
-            it.status != "completed" && it.status != "cancelled"
+        val visibleResponsibilities = trackedResponsibilities.filter {
+            it.status != "cancelled" &&
+                (it.status != "completed" || !it.verified_result.isNullOrBlank())
         }
         itemsIndexed(
             items = messages,
@@ -155,7 +186,7 @@ fun AxonysMessageList(
                 val stableId = msg.serverId?.let { "server-$it" }
                     ?: msg.id?.takeIf { it.isNotBlank() }
                     ?: "legacy-${runCatching { msg.hashCode() }.getOrDefault(0)}"
-                "$stableId-$index"
+                stableId
             }
         ) { _, msg ->
             val align = if (msg.isUser) Alignment.CenterEnd else Alignment.CenterStart
@@ -179,7 +210,15 @@ fun AxonysMessageList(
                     val proposalExpanded =
                         proposalId != null && expandedProposalIds.contains(proposalId)
                     Column(
-                        modifier = Modifier.fillMaxWidth(0.92f),
+                        modifier = Modifier.fillMaxWidth(0.92f).then(
+                            if (proposalId != null && proposalId == highlightedTargetProposalId) {
+                                Modifier.border(
+                                    2.dp,
+                                    MaterialTheme.colorScheme.primary,
+                                    RoundedCornerShape(AxonysSpacing.md)
+                                ).padding(AxonysSpacing.xs)
+                            } else Modifier
+                        ),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         if (!proposalExpanded) {
@@ -378,13 +417,12 @@ fun AxonysMessageList(
                 }
         }
 
-        // Fusion agent/chat : responsabilités en cours visibles en bas du fil,
-        // là où se porte le regard. Terminées exclues ; annulation en Réglages
-        // (irréversible, pas un tap anodin du chat).
-        if (openResponsibilities.isNotEmpty()) {
+        // Fusion agent/chat : responsabilités actives et résultats terminés
+        // restent visibles dans le fil. L’annulation reste dans les réglages.
+        if (visibleResponsibilities.isNotEmpty()) {
             item {
                 ResponsibilityTrackerCard(
-                    responsibilities = openResponsibilities,
+                    responsibilities = visibleResponsibilities,
                     accent = threadColor,
                     onPause = onPauseResponsibility,
                     onResume = onResumeResponsibility
@@ -635,12 +673,37 @@ private fun ResponsibilityTrackerCard(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            if (total == 0) responsibilityStatusLabel(responsibility.status)
-                            else "$done/$total",
+                            when {
+                                responsibility.status == "completed" -> "Terminé"
+                                total == 0 -> responsibilityStatusLabel(responsibility.status)
+                                else -> "$done/$total"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1
                         )
+                    }
+                    responsibility.verified_result?.takeIf {
+                        responsibility.status == "completed" && it.isNotBlank()
+                    }?.let { result ->
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("Résultat obtenu", color = accent,
+                                style = MaterialTheme.typography.labelSmall)
+                            Text(result, style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 3, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    responsibility.waiting_reason?.takeIf {
+                        responsibility.status == "waiting_for_user" && it.isNotBlank()
+                    }?.let { reason ->
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("Pour continuer", color = accent,
+                                style = MaterialTheme.typography.labelSmall)
+                            Text(reason, style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 3, overflow = TextOverflow.Ellipsis)
+                        }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         if (responsibility.status in setOf("planning", "active", "waiting_for_user")) {
@@ -744,6 +807,13 @@ internal fun DraftCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+            draft.summary?.takeIf { it.isNotBlank() }?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             draft.recipient?.takeIf { it.isNotBlank() }?.let {
                 Text(
                     "Pour : $it",
@@ -1374,79 +1444,85 @@ internal fun AgentProposalChatCard(
     val args = message.agentProposalArguments
     val title = proposalDisplayTitle(type, args)
     val reason = args.proposalText("reason")?.takeIf { it.isNotBlank() }
+    val summary = args.proposalText("summary")?.takeIf { it.isNotBlank() }
+    val webDigestBody = args.proposalText("body")?.takeIf { type == "web_digest" && it.isNotBlank() }
+    var showWebDigestReport by remember(proposalId) { mutableStateOf(false) }
     val pending = message.agentProposalStatus == "awaiting_confirmation"
     val confirmableType = type in setOf(
         "task_breakdown", "calendar_agenda_prep", "email_follow_up",
         "commitment_follow_up", "skill_preview", "routine_tuning"
-    )
+    ) || message.isAxonProposal
     val confirmEnabled = message.canConfirmAgentProposal && !message.isProposalConfirming
-    Column(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 5.dp),
-        verticalArrangement = Arrangement.spacedBy(5.dp)
-    ) {
-        Text(
-            text = if (pending) "J’ai repéré « $title ». Je te propose de le faire${reason?.let { " parce que $it" } ?: ""}." else "« $title »",
-            style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.fillMaxWidth()
+    if (showWebDigestReport && webDigestBody != null) {
+        WebDigestReaderDialog(
+            title = title,
+            body = webDigestBody,
+            sourceUrls = args.proposalList("urls"),
+            onDismiss = { showWebDigestReport = false }
         )
-        if (!pending) {
-            Text(
-                text = when (message.agentProposalStatus) {
-                    "accepted" -> "Confirmé · exécution en cours"
-                    "completed" -> "Fait ✓"
-                    "rejected" -> "Refusé"
-                    "dismissed" -> "Ignoré"
-                    "undone" -> "Annulé"
-                    "failed" -> message.agentProposalResultSummary ?: "Échec"
-                    "expired" -> "Expiré"
-                    else -> "Statut inconnu"
-                },
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-        if (pending) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (confirmableType) {
-                    Button(
-                        onClick = { onConfirm(proposalId) },
-                        enabled = confirmEnabled,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
-                    ) { Text("Faire ✓") }
-                }
-                OutlinedButton(
-                    onClick = { onSnooze(proposalId, 60) },
-                    enabled = !message.isProposalConfirming,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
-                ) { Text("Plus tard") }
-                TextButton(
-                    onClick = { onDismiss(proposalId) },
-                    enabled = !message.isProposalConfirming,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                ) { Text("Non") }
-            }
-            if (confirmableType && !message.canConfirmAgentProposal) {
-                val blocked = when (type) {
-                    "task_breakdown" ->
-                        taskConfirmBlockedReason(mcpActionsEnabled, cloudAgentEnabled, taskRemindersEnabled)
-                    "calendar_agenda_prep" -> calendarConfirmBlockedReason(
-                        mcpActionsEnabled, cloudAgentEnabled, calendarPreparationEnabled)
-                    else -> when {
-                        !cloudAgentEnabled -> "Agent cloud en pause : réactive-le pour confirmer."
-                        !mcpActionsEnabled -> "Actions désactivées côté serveur : mets " +
-                            "AGENT_MCP_ACTIONS_ENABLED=true puis redémarre l’API."
-                        else -> "Confirmation indisponible."
-                    }
-                }
-                Text(
-                    blocked ?: "Confirmation indisponible.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error
-                )
-            }
-        }
     }
+    val blockedReason = if (confirmableType && !message.canConfirmAgentProposal) {
+        if (message.isAxonProposal) {
+            "Les actions proposées par Axonys sont indisponibles pour le moment."
+        } else when (type) {
+            "task_breakdown" ->
+                taskConfirmBlockedReason(mcpActionsEnabled, cloudAgentEnabled, taskRemindersEnabled)
+            "calendar_agenda_prep" -> calendarConfirmBlockedReason(
+                mcpActionsEnabled, cloudAgentEnabled, calendarPreparationEnabled)
+            else -> when {
+                !cloudAgentEnabled -> "Agent cloud en pause : réactive-le pour confirmer."
+                !mcpActionsEnabled -> "Actions désactivées côté serveur : mets " +
+                    "AGENT_MCP_ACTIONS_ENABLED=true puis redémarre l’API."
+                else -> "Confirmation indisponible."
+            }
+        }
+    } else null
+
+    if (showWebDigestReport && webDigestBody != null) {
+        WebDigestReaderDialog(
+            title = title,
+            body = webDigestBody,
+            sourceUrls = args.proposalList("urls"),
+            onDismiss = { showWebDigestReport = false }
+        )
+    }
+    ProposalCard(
+        title = title,
+        text = args.proposalText("proposal_text")
+            ?: if (type == "web_digest") "La lecture de la veille « $title » est prête." else summary,
+        reason = reason,
+        status = message.agentProposalStatus,
+        pending = pending,
+        confirmable = confirmableType,
+        isAxon = message.isAxonProposal,
+        confirmEnabled = confirmEnabled,
+        confirming = message.isProposalConfirming,
+        onConfirm = { onConfirm(proposalId) },
+        onSnooze = { onSnooze(proposalId, 60) },
+        onDismiss = { onDismiss(proposalId) },
+        resultSummary = message.agentProposalResultSummary,
+        blockedReason = blockedReason,
+        footer = {
+            if (type == "web_digest") {
+                Text(
+                    "Lecture seule sur les sources autorisées ; aucune action externe ne sera lancée.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (webDigestBody != null) {
+                    TextButton(onClick = { showWebDigestReport = true }) {
+                        Text("Consulter le rapport complet")
+                    }
+                } else {
+                    Text(
+                        "Le contenu du résultat n’est pas disponible dans cette proposition.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        },
+    )
 }
 
 @Composable

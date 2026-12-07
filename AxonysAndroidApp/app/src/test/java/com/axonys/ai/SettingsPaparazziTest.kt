@@ -30,6 +30,21 @@ class SettingsPaparazziTest {
     }
 
     @Test
+    fun actionsDeModeSontExplicites() {
+        paparazzi.snapshot(name = "modes_reglages") {
+            AxonysTheme(dark = true) {
+                Column(
+                    modifier = androidx.compose.ui.Modifier.padding(AxonysSpacing.lg),
+                    verticalArrangement = Arrangement.spacedBy(AxonysSpacing.sm)
+                ) {
+                    SettingsModeButton(showAdvancedSettings = false, onToggle = {})
+                    SettingsModeButton(showAdvancedSettings = true, onToggle = {})
+                }
+            }
+        }
+    }
+
+    @Test
     fun reglages_sombre() {
         paparazzi.snapshot {
             AxonysTheme(dark = true) {

@@ -40,6 +40,7 @@ import com.axonys.ai.ui.components.AxonysPrimaryButton
 import com.axonys.ai.ui.components.AxonysSpacing
 import com.axonys.ai.ui.components.AxonysStatusChip
 import com.axonys.ai.ui.components.AxonysTone
+import com.axonys.ai.ui.components.WebDigestReaderDialog
 
 private val WATCH_WEEKDAYS = listOf("Lun", "Mar", "Mer", "Jeu", "Ven", "Sam", "Dim")
 
@@ -58,7 +59,10 @@ private fun watchStatusTone(status: String): AxonysTone = when (status) {
 /** Refonte — section Veilles du Suivis : 100 % système, carte publique
  *  (captures Paparazzi directes). */
 @Composable
-fun WebWatchSection(viewModel: MainViewModel) {
+fun WebWatchSection(
+    viewModel: MainViewModel,
+    onOpenChatProposal: (String) -> Unit = {}
+) {
     var showCreate by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<WebWatch?>(null) }
 
@@ -106,13 +110,15 @@ fun WebWatchSection(viewModel: MainViewModel) {
                 viewModel.webWatches.forEach { watch ->
                     key(watch.id) {
                         val latestResult = viewModel.agentProposals.firstOrNull {
-                            it.arguments.proposalText("watch_id") == watch.id
+                            it.type == "web_digest" && it.arguments.proposalText("watch_id") == watch.id
                         }
                         WebWatchCard(
                             watch = watch,
                             busy = viewModel.webWatchPendingId == watch.id,
                             latestBody = latestResult?.arguments?.proposalText("body"),
                             latestStatus = latestResult?.status,
+                            latestProposalId = latestVisibleWebWatchProposalId(watch.id, viewModel.agentProposals),
+                            onOpenChatProposal = onOpenChatProposal,
                             onActivate = { viewModel.setWebWatchStatus(watch.id, "active") },
                             onPause = { viewModel.setWebWatchStatus(watch.id, "paused") },
                             onDelete = { pendingDelete = watch }
@@ -149,11 +155,23 @@ fun WebWatchCard(
     busy: Boolean,
     latestBody: String? = null,
     latestStatus: String? = null,
+    latestProposalId: String? = null,
+    onOpenChatProposal: (String) -> Unit = {},
+    initialReportOpen: Boolean = false,
     onActivate: () -> Unit,
     onPause: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    nowMillis: Long = System.currentTimeMillis()
 ) {
-    var showResult by remember { mutableStateOf(false) }
+    var showReport by remember { mutableStateOf(initialReportOpen) }
+    if (showReport && !latestBody.isNullOrBlank()) {
+        WebDigestReaderDialog(
+            title = watch.topic.ifBlank { "Rapport de veille" },
+            body = latestBody,
+            sourceUrls = watch.urls,
+            onDismiss = { showReport = false }
+        )
+    }
     AxonysCard {
         Column(verticalArrangement = Arrangement.spacedBy(AxonysSpacing.xs)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -175,19 +193,30 @@ fun WebWatchCard(
             if (watch.question.isNotBlank()) {
                 Text("« ${watch.question} »", style = MaterialTheme.typography.bodySmall)
             }
-            watch.next_run_at?.let {
-                AxonysCaption(text = "Prochain passage : ${formatRelativeTimestamp(it) ?: it}")
+            if (watch.status == "active") {
+                watch.next_run_at?.let { timestamp ->
+                    formatNextRunTimestamp(timestamp, nowMillis)?.let { summary ->
+                        AxonysCaption(
+                            text = if (summary == "horaire dépassé") {
+                                "Horaire prévu dépassé · statut à actualiser."
+                            } else {
+                                "Prochain passage : $summary"
+                            }
+                        )
+                    }
+                }
             }
             if (!latestBody.isNullOrBlank()) {
-                TextButton(onClick = { showResult = !showResult }) {
-                    Text(if (showResult) "Masquer le dernier résultat" else "Voir le dernier résultat")
+                TextButton(onClick = { showReport = true }) {
+                    Text("Consulter le rapport complet")
                 }
-                if (showResult) {
-                    Text(
-                        latestBody.take(1500),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                webWatchResultStatusLabel(latestStatus)?.let { statusLabel ->
+                    AxonysCaption(text = "Proposition : $statusLabel")
+                }
+                latestProposalId?.let { proposalId ->
+                    TextButton(onClick = { onOpenChatProposal(proposalId) }) {
+                        Text("Voir dans la discussion")
+                    }
                 }
             } else if (watch.last_run_at != null) {
                 AxonysCaption(text = "Dernier passage sans résultat lisible.")
@@ -221,6 +250,7 @@ fun WebWatchCreateForm(
     var topic by remember { mutableStateOf("") }
     var question by remember { mutableStateOf("") }
     var weekly by remember { mutableStateOf(false) }
+    var showScheduleOptions by remember { mutableStateOf(false) }
     var weekday by remember { mutableStateOf(0) }
     var hourText by remember { mutableStateOf("8") }
     var minuteText by remember { mutableStateOf("00") }
@@ -241,17 +271,26 @@ fun WebWatchCreateForm(
                 }
             }
             OutlinedTextField(value = question, onValueChange = { question = it }, label = { Text("Question (optionnel, 200 signes max)") }, modifier = Modifier.fillMaxWidth())
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(AxonysSpacing.sm)) {
-                FilterChip(selected = !weekly, onClick = { weekly = false }, label = { Text("Quotidien") })
-                FilterChip(selected = weekly, onClick = { weekly = true }, label = { Text("Hebdo") })
-            }
-            if (weekly) {
-                Row(horizontalArrangement = Arrangement.spacedBy(AxonysSpacing.xs)) {
-                    WATCH_WEEKDAYS.forEachIndexed { index, day ->
-                        FilterChip(selected = weekday == index, onClick = { weekday = index }, label = { Text(day) })
-                    }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    AxonysCaption(text = "Rythme : ${webWatchScheduleSummary(if (weekly) "weekly" else "daily", hourText.toIntOrNull() ?: 8, minuteText.toIntOrNull() ?: 0, weekday)} · heure locale")
+                }
+                TextButton(onClick = { showScheduleOptions = !showScheduleOptions }) {
+                    Text(if (showScheduleOptions) "Terminé" else "Modifier")
                 }
             }
+            if (showScheduleOptions) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(AxonysSpacing.sm)) {
+                    FilterChip(selected = !weekly, onClick = { weekly = false }, label = { Text("Quotidien") })
+                    FilterChip(selected = weekly, onClick = { weekly = true }, label = { Text("Hebdo") })
+                }
+                if (weekly) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(AxonysSpacing.xs)) {
+                        WATCH_WEEKDAYS.forEachIndexed { index, day ->
+                            FilterChip(selected = weekday == index, onClick = { weekday = index }, label = { Text(day) })
+                        }
+                    }
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(
                         value = hourText, onValueChange = { hourText = it.filter(Char::isDigit).take(2) },
@@ -267,6 +306,7 @@ fun WebWatchCreateForm(
                     Spacer(modifier = Modifier.width(AxonysSpacing.sm))
                     Text("Heure locale", style = MaterialTheme.typography.bodySmall)
                 }
+            }
             formError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             Row(horizontalArrangement = Arrangement.spacedBy(AxonysSpacing.sm)) {
                 AxonysPrimaryButton(

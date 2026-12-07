@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.work.Constraints
@@ -58,6 +59,8 @@ class AgentNotificationSyncWorker(context: Context, params: WorkerParameters) :
             prefs.edit().putInt("agent_notif_id_counter", next).putInt(key, next).commit()
             return next
         }
+
+        private const val TAG = "AgentNotificationSync"
     }
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
@@ -106,15 +109,34 @@ class AgentNotificationSyncWorker(context: Context, params: WorkerParameters) :
                 if (AgentSettingsOutbox.owner(applicationContext) != owner || prefs.getBoolean("agent_paused_$owner", false)) {
                     return@withContext Result.success()
                 }
+                // Le briefing cloud n'existe que dans agent_notifications :
+                // on le copie dans le fil local avant de l'acquitter, sinon
+                // l'onglet Briefing reste figé sur l'ancien historique.
+                val stored = if (AgentBriefingThread.isBriefingType(item.type)) {
+                    AgentBriefingThread.append(applicationContext, owner, item)
+                } else true
+                if (!stored) {
+                    // Ne pas afficher ni acquitter un briefing absent du fil :
+                    // le prochain passage le reprendra (même id, pas de doublon).
+                    Log.w(TAG, "Briefing non copié dans le fil, ack différé: ${item.id}")
+                    continue
+                }
                 // ID stable : un retry après kill ré-affiche la MÊME notification
                 // (mise à jour silencieuse via setOnlyAlertOnce), jamais de doublon
                 // visible ; l'ack suit l'affichage, jamais l'inverse (pas de perte).
-                showNotification(notificationManager, channelId, stableNotificationId(prefs, item.id), item)
+                // Une notification déjà affichée dont l'ack avait échoué n'est
+                // pas ré-affichée à chaque sync : seul l'ack est rejoué.
+                val displayedKey = "agent_notif_displayed_${owner}_${item.id}"
+                if (!prefs.getBoolean(displayedKey, false)) {
+                    showNotification(notificationManager, channelId, stableNotificationId(prefs, item.id), item)
+                    prefs.edit().putBoolean(displayedKey, true).commit()
+                }
                 try {
                     AxonysApiClient.apiService.acknowledgeAgentNotification(
                         "Bearer $identityToken",
                         item.id
                     )
+                    prefs.edit().remove(displayedKey).commit()
                 } catch (error: IOException) {
                     throw error
                 } catch (error: HttpException) {
@@ -149,12 +171,16 @@ class AgentNotificationSyncWorker(context: Context, params: WorkerParameters) :
     ) {
         // Le briefing du matin vit dans son canal dédié, jamais dans le chat
         // principal ; les autres notifs ouvrent la discussion principale.
-        val targetThread = if (item.type == "morning_briefing") "briefing" else "main"
+        val targetThread = if (AgentBriefingThread.isBriefingType(item.type)) "briefing" else "main"
         val intent = Intent(applicationContext, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
             putExtra("notif_title", item.title)
             putExtra("notif_message", item.message)
             putExtra("notif_thread_id", targetThread)
+            putExtra("notif_id", item.id)
+            if (item.title == "Responsabilité en attente") {
+                item.responsibility_id?.let { putExtra("notif_responsibility_id", it) }
+            }
         }
         val pendingIntent = PendingIntent.getActivity(
             applicationContext,

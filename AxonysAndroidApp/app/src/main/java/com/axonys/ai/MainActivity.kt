@@ -236,6 +236,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         try {
             androidx.lifecycle.ViewModelProvider(this)[MainViewModel::class.java].onAppForegrounded()
+            androidx.lifecycle.ViewModelProvider(this)[MainViewModel::class.java].refreshUpcomingLocalCalendarEvent()
         } catch (e: IllegalArgumentException) {
             Log.w("MainActivity", "Foreground resume skipped - invalid ViewModel: ${e.message}")
         } catch (e: Exception) {
@@ -330,12 +331,12 @@ class MainActivity : ComponentActivity() {
         authManager = AuthManager(this)
         billingManager = BillingManager(
             context = this,
-            onPurchaseToken = { productId, purchaseToken, silent ->
+            onPurchaseToken = { productIds, purchaseToken, silent ->
                 lifecycleScope.launch {
                     val identityToken = AuthManager.getFreshIdentityToken(this@MainActivity)
                         ?: return@launch
                     androidx.lifecycle.ViewModelProvider(this@MainActivity)[MainViewModel::class.java]
-                        .verifyPurchase(productId, purchaseToken, identityToken, silent)
+                        .verifyPurchase(productIds, purchaseToken, identityToken, silent)
                 }
             },
             onError = { message -> android.util.Log.w("Billing", message) }
@@ -347,9 +348,14 @@ class MainActivity : ComponentActivity() {
             billingManager.connect()
         }.onFailure { Log.w("MainActivity", "BillingManager connect failed: ${it.message}") }
 
-        // Sync périodique du contexte OS local (calendrier téléphone) vers le backend.
-        // Fonctionne sans compte Google connecté.
-        toggleLocalContextWorker(true)
+        // Le relais cloud exige un consentement distinct de l'opt-in local.
+        // Sans ce consentement (absent par défaut), cela annule aussi les vieux travaux.
+        toggleLocalContextWorker(
+            LocalContextSync.canRelay(
+                LocalContextSync.hasExplicitCloudConsent(this),
+                checkSelfPermission(Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED
+            )
+        )
 
         captureWorkspaceOAuthResult(intent)
         handleSharedText(intent)
@@ -518,15 +524,42 @@ class MainActivity : ComponentActivity() {
 
             LaunchedEffect(notificationIntent) {
                 notificationIntent?.let { incomingIntent ->
-                    incomingIntent.getStringExtra("notif_title")?.let { title ->
+                    val title = incomingIntent.getStringExtra("notif_title")
+                    val message = incomingIntent.getStringExtra("notif_message")
+                    if (title != null && message != null) {
                         val threadId = incomingIntent.getStringExtra("notif_thread_id") ?: "main"
-                        incomingIntent.getStringExtra("notif_message")?.let { message ->
-                            viewModel.currentThreadId = threadId
-                            val chatNotif = AxonysChatMessage("🔔 **$title**\n$message", false)
-                            viewModel.updateMessages(viewModel.axonysChatMessages + chatNotif)
-                            viewModel.requestChatOpen += 1
+                        val notificationId = incomingIntent.getStringExtra("notif_id")
+                        // Même id que la copie écrite par le worker : un clic
+                        // sur un briefing déjà copié ne crée aucun doublon.
+                        val stableId = notificationId?.takeIf { it.isNotBlank() }?.let { id ->
+                            if (threadId == AgentBriefingThread.THREAD_ID) {
+                                AgentBriefingThread.localId(id)
+                            } else {
+                                "notif-$id"
+                            }
                         }
+                        val text = if (threadId == AgentBriefingThread.THREAD_ID) {
+                            "$title\n\n$message"
+                        } else {
+                            "🔔 **$title**\n$message"
+                        }
+                        viewModel.currentThreadId = threadId
+                        viewModel.appendNotificationMessage(threadId, stableId, text)
+                        if (title == "Responsabilité en attente") {
+                            incomingIntent.getStringExtra("notif_responsibility_id")?.let(
+                                viewModel::prepareResponsibilityAnswer
+                            )
+                        }
+                        viewModel.requestChatOpen += 1
                     }
+                    // Nettoyage indispensable : sans lui, chaque recréation
+                    // d'activité (pivot, mort du processus, retour par les
+                    // recents) rejouait l'intent et ajoutait une copie de plus.
+                    incomingIntent.removeExtra("notif_title")
+                    incomingIntent.removeExtra("notif_message")
+                    incomingIntent.removeExtra("notif_thread_id")
+                    incomingIntent.removeExtra("notif_id")
+                    incomingIntent.removeExtra("notif_responsibility_id")
                 }
                 notificationIntent = null
             }
@@ -558,6 +591,9 @@ class MainActivity : ComponentActivity() {
                 viewModel.loadThreads()
                 viewModel.refreshModes()
                 viewModel.loadThreadHistory(viewModel.currentThreadId)
+                // Carte « Bonjour » : observer le fil briefing dès le
+                // démarrage, même sans ouvrir l'onglet Briefing.
+                viewModel.primeBriefingThread()
                 // Porte d'entree onboarding Board : si le compte Google est
                 // disponible et que la fiche declaree n'est pas completee,
                 // proposer le parcours (appel API a brancher ci-dessous).
@@ -595,6 +631,7 @@ class MainActivity : ComponentActivity() {
                 val result = mcpOAuthResult ?: return@LaunchedEffect
                 if (result == "ok") {
                     viewModel.refreshMcpServers()
+                    viewModel.connectorRefreshCounter++
                     Toast.makeText(this@MainActivity, "Serveur MCP connecté.", Toast.LENGTH_SHORT).show()
                 } else {
                     Toast.makeText(this@MainActivity, "Connexion MCP annulée ou échouée.", Toast.LENGTH_LONG).show()

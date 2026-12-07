@@ -40,6 +40,13 @@ interface AxonysApiService {
         @Query("limit") limit: Int = 30
     ): AgentResponsibilitiesResponse
 
+    @POST("v1/agent/responsibilities/{responsibilityId}/answer")
+    suspend fun answerAgentResponsibility(
+        @Header("Authorization") authorization: String,
+        @Path("responsibilityId") responsibilityId: String,
+        @Body request: ResponsibilityAnswerRequest
+    ): AgentResponsibilityResponse
+
     @POST("v1/agent/responsibilities")
     suspend fun createAgentResponsibility(
         @Header("Authorization") authorization: String,

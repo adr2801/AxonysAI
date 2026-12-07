@@ -134,12 +134,12 @@ fun proposalStatusLabel(status: String): String = when (status) {
     "accepted" -> "Confirmée"
     "completed" -> "Terminée"
     "failed" -> "Échouée"
+    "execution_unknown" -> "Résultat à vérifier"
     "rejected" -> "Refusée"
     "dismissed" -> "Ignorée"
     "expired" -> "Expirée"
     "undone" -> "Annulée"
     "executed" -> "Exécutée"
-    "execution_unknown" -> "Résultat à vérifier"
     else -> status
 }
 
@@ -148,12 +148,12 @@ fun proposalStatusTone(status: String): AxonysTone = when (status) {
     "accepted" -> AxonysTone.Info
     "completed" -> AxonysTone.Success
     "failed" -> AxonysTone.Error
+    "execution_unknown" -> AxonysTone.Warning
     "rejected" -> AxonysTone.Neutral
     "dismissed" -> AxonysTone.Neutral
     "expired" -> AxonysTone.Error
     "undone" -> AxonysTone.Info
     "executed" -> AxonysTone.Success
-    "execution_unknown" -> AxonysTone.Warning
     else -> AxonysTone.Neutral
 }
 

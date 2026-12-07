@@ -17,6 +17,7 @@ class DataWipeKeysTest {
         "cached_facts_u1",
         "cached_prefs_u1",
         "briefing_displayed_u1_notif1",
+        "agent_notif_displayed_u1_notif1",
         "agent_notif_id_notif1",
         "agent_notif_id_counter",
         "axonys_registered_push_token",
@@ -41,6 +42,7 @@ class DataWipeKeysTest {
         assertTrue(wiped.contains("cached_facts_u1"))
         assertTrue(wiped.contains("cached_prefs_u1"))
         assertTrue(wiped.contains("briefing_displayed_u1_notif1"))
+        assertTrue(wiped.contains("agent_notif_displayed_u1_notif1"))
         assertTrue(wiped.contains("agent_notif_id_notif1"))
     }
 
