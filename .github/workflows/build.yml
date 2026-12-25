@@ -27,7 +27,9 @@ jobs:
 
       - name: Build and verify APK
         working-directory: AxonysAndroidApp
-        run: ./gradlew :app:testDebugUnitTest :app:verifyPaparazziDebug :app:assembleDebug --no-daemon
+        # Phase 8 : Room (exclu de testDebugUnitTest) et XR faisaient partie
+        # de la suite locale mais jamais de la CI — un vert CI muet dessus.
+        run: ./gradlew :app:testDebugUnitTest :app:testRoomJvm :axonys-xr:testDebugUnitTest :app:verifyPaparazziDebug :app:assembleDebug --no-daemon
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
@@ -37,10 +39,84 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  test-backend:
+    name: Tests backend
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      # Phase 8 : la CI ne lançait que du Android ; les ~12 900 tests
+      # backend (mocks par défaut, aucun appel externe) ne tournaient que
+      # en local, à la main.
+      - name: Install backend dependencies
+        working-directory: backend
+        run: python -m pip install -r requirements.txt
+
+      - name: Run backend tests
+        working-directory: backend
+        run: python -m pytest -q
+
+  build-release:
+    name: Build signed release bundle
+    # Phase 8 : seulement quand les secrets de signature sont configurés
+    # sur le dépôt — sinon le job est sauté, jamais en échec.
+    if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' && secrets.ADMOB_APP_ID != '' }}
+    needs: [build-android, test-backend]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: temurin
+          cache: gradle
+
+      - name: Configure signing and AdMob secrets
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ADMOB_APP_ID: ${{ secrets.ADMOB_APP_ID }}
+          ADMOB_SETTINGS_BANNER_ID: ${{ secrets.ADMOB_SETTINGS_BANNER_ID }}
+          ADMOB_REWARDED_ID: ${{ secrets.ADMOB_REWARDED_ID }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/signing"
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/signing/release.jks"
+          printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
+            "$RUNNER_TEMP/signing/release.jks" "$KEYSTORE_PASSWORD" "$KEY_ALIAS" "$KEY_PASSWORD" \
+            > AxonysAndroidApp/keystore.properties
+          printf 'ADMOB_APP_ID=%s\nADMOB_SETTINGS_BANNER_ID=%s\nADMOB_REWARDED_ID=%s\n' \
+            "$ADMOB_APP_ID" "$ADMOB_SETTINGS_BANNER_ID" "$ADMOB_REWARDED_ID" \
+            > AxonysAndroidApp/secrets.properties
+
+      - name: Configure Android SDK path
+        working-directory: AxonysAndroidApp
+        run: echo "sdk.dir=$ANDROID_SDK_ROOT" > local.properties
+
+      - name: Build signed release bundle
+        working-directory: AxonysAndroidApp
+        run: ./gradlew :app:bundleRelease --no-daemon
+
+      - name: Upload AAB
+        uses: actions/upload-artifact@v4
+        with:
+          name: AxonysAI-release-aab-${{ github.sha }}
+          path: AxonysAndroidApp/app/build/outputs/bundle/release/*.aab
+          if-no-files-found: error
+          retention-days: 90
+
   publish-release:
     name: Publish tagged APK
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build-android
+    needs: [build-android, test-backend]
     runs-on: ubuntu-latest
     permissions:
       contents: write

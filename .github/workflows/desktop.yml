@@ -1,0 +1,81 @@
+name: Build Desktop (non signé)
+
+# Phase 6 (22/12/2026) : bundles Tauri Linux/macOS/Windows, NON SIGNÉS
+# (décision D7 : les utilisateurs gèrent les avertissements Gatekeeper /
+# SmartScreen ; signature et Stores envisagés à mi-chemin si le produit
+# est adopté). Aucun updater automatique tant qu'il n'y a pas de
+# signature à vérifier — mises à jour manuelles par réinstallation.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "desktop/**"
+      - ".github/workflows/desktop.yml"
+  tags:
+    - "desktop-v*"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Bundle ${{ matrix.label }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            label: Linux (deb, rpm, AppImage)
+            bundles: deb,rpm,appimage
+            suffix: linux-x64
+          - os: macos-latest
+            label: macOS (dmg, Apple Silicon)
+            bundles: dmg
+            suffix: macos-arm64
+          - os: windows-latest
+            label: Windows (msi, nsis)
+            # Le bundle MSI exige la fonctionnalité VBSCRIPT sur le
+            # runner ; si elle est absente, retirer `msi` et ne garder
+            # que `nsis` (installeur .exe) le temps de la corriger.
+            bundles: msi,nsis
+            suffix: windows-x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Set up Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev build-essential curl wget file \
+            libxdo-dev libssl-dev libayatana-appindicator3-dev \
+            librsvg2-dev patchelf
+
+      - name: Rust unit tests (pont natif)
+        working-directory: desktop/src-tauri
+        run: cargo test
+
+      - name: Install CLI Tauri (npm)
+        working-directory: desktop
+        run: npm install
+
+      - name: Build bundles (non signés)
+        working-directory: desktop
+        run: npm run tauri -- build --bundles ${{ matrix.bundles }}
+
+      - name: Upload bundles (étiquetés NON SIGNÉS)
+        uses: actions/upload-artifact@v4
+        with:
+          name: AxonysAI-Desktop-${{ matrix.suffix }}-NON-SIGNE-${{ github.sha }}
+          path: desktop/src-tauri/target/release/bundle/**
+          if-no-files-found: error
+          retention-days: 30
