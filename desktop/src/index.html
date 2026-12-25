@@ -1,0 +1,548 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="stylesheet" href="styles.css" />
+    <link rel="stylesheet" href="assets/vendor/xterm.css" />
+    <script src="assets/vendor/xterm.min.js"></script>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Axonys Desktop</title>
+    <script type="module" src="/main.js" defer></script>
+  </head>
+  <body>
+    <div id="sync-bar" hidden></div>
+    <div class="layout">
+      <aside class="sidebar">
+        <div class="brand-row">
+          <div class="avatar-wrap" id="brand-avatar-wrap">
+            <img id="brand-avatar" src="assets/logo.png" alt="Axonys" />
+            <span id="presence-dot" class="presence-dot off" title="État de la session"></span>
+          </div>
+          <div>
+            <div class="brand-name">Axonys</div>
+            <div id="brand-status" class="brand-status">Desktop</div>
+          </div>
+        </div>
+        <nav class="nav" aria-label="Sections">
+          <button type="button" class="nav-btn active" data-page="home"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9v11h14V9"/><path d="M9 20v-6h6v6"/></svg> Accueil <span id="nav-notif-badge" class="nav-badge" hidden>0</span></button>
+          <button type="button" class="nav-btn" data-page="chat"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg> Discussion</button>
+          <button type="button" class="nav-btn" data-page="decisions"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg> Décisions <span id="nav-decisions-badge" class="nav-badge" hidden>0</span></button>
+          <button type="button" class="nav-btn" data-page="code"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="8 6 3 12 8 18"/><polyline points="16 6 21 12 16 18"/></svg> Code <span id="nav-orders-badge" class="nav-badge" hidden>0</span></button>
+          <button type="button" class="nav-btn" data-page="settings"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9 17 7M7 17l-2.1 2.1"/></svg> Réglages</button>
+          <button type="button" class="nav-btn" data-page="centre"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg> Centre de contrôle</button>
+        </nav>
+        <div class="sidebar-threads">
+          <div class="sidebar-threads-title">Discussions <button id="chat-new" type="button">+</button></div>
+          <div id="sidebar-threads-list"></div>
+        </div>
+        <div class="sidebar-session">
+          <p id="status" class="session-status">Vérification de la session…</p>
+          <button id="login-btn" type="button" class="primary">Se connecter avec Google</button>
+          <button id="logout-btn" type="button" disabled>Se déconnecter</button>
+          <button id="theme-toggle" type="button" title="Basculer clair/sombre">☀ Clair</button>
+        </div>
+      </aside>
+
+      <main class="content">
+        <nav class="page-breadcrumb" aria-label="Fil d’Ariane">
+          <span id="page-breadcrumb-parent">Axonys</span>
+          <span class="breadcrumb-separator" aria-hidden="true">/</span>
+          <span id="page-breadcrumb-current" aria-current="page">Accueil</span>
+        </nav>
+        <div class="context-bar" role="group" aria-label="Contexte courant">
+          <span id="context-workspace">Aucun workspace</span>
+          <span id="context-branch">Branche —</span>
+          <span id="context-model">Modèle Auto</span>
+          <span id="context-run">Au repos</span>
+        </div>
+        <div class="page" id="page-home">
+          <h1>Accueil</h1>
+          <p class="hint">Ce qu'Axonys a préparé pour toi.</p>
+          <div class="card home-summary">
+            <div id="home-greeting" class="home-greeting">Bonjour</div>
+            <div id="home-date" class="card-meta"></div>
+            <div id="home-counters" class="home-counters"></div>
+            <div class="row">
+              <button id="home-goto-decisions" type="button" class="primary" hidden>Voir les décisions à confirmer</button>
+            </div>
+            <div class="bento-row">
+              <button type="button" class="bento-tile" id="tile-decisions"><span class="bento-num" id="tile-decisions-count">0</span><span>Décisions à confirmer</span></button>
+              <button type="button" class="bento-tile" id="tile-notifs"><span class="bento-num" id="tile-notifs-count">0</span><span>Notifications en attente</span></button>
+              <button type="button" class="bento-tile" id="tile-suivis"><span class="bento-num" id="tile-suivis-count">0</span><span>Suivis en cours</span></button>
+            </div>
+            <div id="home-briefing" class="card briefing-card" hidden></div>
+          </div>
+
+          <section>
+            <h2>Proactif — notifications</h2>
+            <div class="row">
+              <button id="notif-refresh" type="button">Actualiser</button>
+            </div>
+            <div id="notif-list"><div class="skeleton"></div><div class="skeleton"></div></div>
+          </section>
+
+          <section>
+            <h2>Suivis — responsabilités</h2>
+            <div class="row">
+              <button id="resp-refresh" type="button">Actualiser les suivis</button>
+            </div>
+            <div id="resp-list"><div class="skeleton"></div></div>
+          </section>
+        </div>
+
+        <div class="page" id="page-decisions" hidden>
+          <h1>Décisions</h1>
+          <p class="hint" id="decisions-subtitle">Les propositions de l'agent, à confirmer ou ignorer — comme sur Android.</p>
+          <div class="row wrap">
+            <input id="decisions-search" type="search" placeholder="Rechercher (accents ignorés)…" />
+            <button type="button" class="filter-chip" data-filter="all" aria-pressed="true">Toutes</button>
+            <button type="button" class="filter-chip" data-filter="pending" aria-pressed="false">À décider</button>
+            <button type="button" class="filter-chip" data-filter="done" aria-pressed="false">Faites</button>
+            <button type="button" class="filter-chip" data-filter="refused" aria-pressed="false">Refusées</button>
+            <button id="proposals-refresh" type="button">Actualiser</button>
+          </div>
+          <p id="proposals-out" role="status"></p>
+          <div id="proposal-list"><div class="skeleton"></div><div class="skeleton"></div></div>
+        </div>
+
+        <div class="page" id="page-chat" hidden>
+          <h1>Discussion</h1>
+          <section>
+            <div class="chat-header">
+              <img class="chat-header-avatar identity-avatar" src="assets/presets/brume.jpg" alt="Avatar de l'assistant" />
+              <div>
+                <div id="chat-header-title" class="chat-header-title">Discussion principale</div>
+                <div id="chat-header-sub" class="hint">Axonys</div>
+              </div>
+              <span id="chat-header-model" class="chip">Auto</span>
+            </div>
+            <div class="chat-feed-wrap">
+              <div id="chat-list">
+                <div id="chat-empty" class="chat-empty">
+                  <img src="assets/logo.png" alt="" />
+                  <p>Discute avec Axonys : ton briefing, tes tâches, tes décisions — ou une question sur ton code.</p>
+                </div>
+              </div>
+              <button id="chat-jump-bottom" class="chat-jump-bottom" type="button" aria-label="Revenir au dernier message" hidden>↓ Dernier message</button>
+            </div>
+            <div class="chat-capsule">
+              <div class="capsule-inner">
+                <textarea id="chat-input" rows="1" placeholder="Écris à Axonys… (Entrée pour envoyer, Maj+Entrée = nouvelle ligne)" disabled></textarea>
+                <button id="chat-attach" type="button" class="chip-btn" title="Joindre un fichier du PC (chemin cité dans le message)">
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg></button>
+                <button id="chat-send" type="button" class="primary" disabled aria-label="Envoyer">
+                  <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+                </button>
+                <button id="chat-stop" type="button" class="stop-btn" hidden aria-label="Arrêter la génération">
+                  <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>
+                </button>
+              </div>
+              
+            </div>
+            
+          </section>
+        </div>
+
+        <div class="page" id="page-code" hidden>
+          <div class="code-head">
+            <h1>Code</h1>
+            <div class="row wrap code-head-row">
+              <button id="ws-pick-btn" type="button" class="primary">📁 Ouvrir un dossier…</button>
+              <p id="ws-current" class="ws-current"></p>
+              <div class="row" id="ws-trust-row">
+                <button id="ws-trust-btn" type="button" class="primary">Marquer ce dossier de confiance</button>
+              </div>
+              <span class="code-head-spacer"></span>
+              <div class="row">
+                <button id="git-status-btn" type="button">Git : statut</button>
+                <button id="git-diff-btn" type="button">Git : diff</button>
+                <button id="git-add-btn" type="button" title="git add -A via le terminal one-shot gaté">Tout ajouter</button>
+                <button id="git-commit-btn" type="button" title="Prépare la commande de commit dans le terminal one-shot">Commit…</button>
+              </div>
+            </div>
+            <div id="ws-list"></div>
+          </div>
+          <div id="ws-panel" hidden>
+            <div class="code-grid">
+              <div class="code-explorer">
+                <div class="code-pane-head"><span>Fichiers</span></div>
+                <div class="row wrap">
+                <button id="ws-new-file" type="button">＋ Fichier</button>
+                <button id="ws-new-dir" type="button">＋ Dossier</button>
+                <span id="ws-new-form" hidden>
+                  <input id="ws-new-name" type="text" placeholder="nom (ex. sous-dossier/fichier.rs)" />
+                  <button id="ws-new-confirm" type="button" class="primary">Créer</button>
+                </span>
+              </div>
+                <div class="row wrap code-grep-row">
+                  <input id="ws-grep-input" type="text" placeholder="Rechercher dans les fichiers…" />
+                  <button id="ws-grep-btn" type="button">Chercher</button>
+                </div>
+                <div id="ws-grep-results" class="ws-grep-results" hidden></div>
+                <div id="ws-files">
+                <div class="skeleton"></div><div class="skeleton"></div>
+              </div>
+                <details class="details-box">
+                <summary>Modes, sandbox et règles — avancé</summary>
+              <div class="row wrap">
+                <label>Mode
+                  <select id="ws-mode">
+                    <option value="plan">Plan (propose, valide)</option>
+                    <option value="build">Build (agit)</option>
+                  </select>
+                </label>
+                <label>Sandbox
+                  <select id="ws-sandbox">
+                    <option value="readonly">Lecture seule</option>
+                    <option value="workspace" selected>Workspace confiné</option>
+                    <option value="full">Accès complet</option>
+                  </select>
+                </label>
+                <label>Confirmations
+                  <select id="ws-confirm">
+                    <option value="always">Toujours demander</option>
+                    <option value="sensitive">Demander si sensible</option>
+                    <option value="never">Tout exécuter (local)</option>
+                  </select>
+                </label>
+                <button id="ws-mode-save" type="button">Enregistrer</button>
+              </div>
+              <p id="ws-mode-warn" role="alert"></p>
+              <details class="details-box">
+                <summary>Règles commandes &amp; confiance du dossier</summary>
+                <p class="hint">Règles commandes (une par ligne : <code>deny: rm *</code>, <code>ask: git push *</code>, <code>allow: git status *</code>) — la dernière correspondante gagne.</p>
+                <textarea id="ws-rules" rows="3" placeholder="deny: rm *"></textarea>
+                <div class="row">
+                  <button id="ws-rules-save" type="button">Enregistrer les règles</button>
+                  <button id="ws-untrust-btn" type="button">Retirer la confiance</button>
+                </div>
+              </details>
+              </details>
+              </div>
+              <div class="code-main">
+                <div id="ws-tabs" class="tabs-bar" hidden>
+                <div id="tabs-list" class="tabs-list"></div>
+                <button id="tab-new" type="button" class="tab-new" title="Nouveau fichier" aria-label="Nouveau fichier">+</button>
+              </div>
+                <div id="editor-findbar" class="row wrap" hidden>
+                <input id="find-input" type="text" placeholder="Rechercher…" />
+                <button id="find-prev" type="button" title="Précédent">↑</button>
+                <button id="find-next" type="button" title="Suivant">↓</button>
+                <span id="find-count" class="hint"></span>
+                <input id="replace-input" type="text" placeholder="Remplacer par…" />
+                <button id="find-replace" type="button">Remplacer</button>
+                <button id="find-replace-all" type="button">Tout remplacer</button>
+                <input id="goto-line" type="number" min="1" placeholder="Ligne" style="width:7em" />
+                <button id="goto-btn" type="button">Aller</button>
+                <button id="find-close" type="button" aria-label="Fermer la recherche">×</button>
+              </div>
+                <h3 id="ws-file-title">Sélectionne un fichier dans l'explorateur à gauche</h3>
+                <div class="editor-wrap" id="ws-editor-wrap">
+                <div id="editor-gutter" aria-hidden="true"></div>
+                <div class="editor-stack">
+                  <pre id="editor-highlight" aria-hidden="true"></pre>
+                  <textarea id="ws-editor" rows="12" spellcheck="false" placeholder="Contenu du fichier sélectionné…"></textarea>
+                  <div id="editor-empty" class="editor-empty">📂 Sélectionne un fichier dans l'explorateur<br />pour l'ouvrir ici.</div>
+                </div>
+              </div>
+                <div id="ws-preview" class="ws-preview" hidden></div>
+                <div class="row">
+                <button id="ws-prepare" type="button">Préparer l'écriture (diff)</button>
+                <button id="ws-apply" type="button" class="primary" disabled>Appliquer</button>
+                <button id="ws-diff-toggle" type="button" title="Basculer diff côte-à-côte / unifié">⇌ Diff</button>
+                <button id="ws-preview-toggle" type="button" title="Aperçu Markdown / image">Aperçu</button>
+                <button id="ws-apply-selected" type="button" class="primary" hidden>Appliquer la sélection</button>
+              </div>
+                <p class="hint code-edit-hint">Édition : tape ton code dans l'éditeur, puis <strong>Préparer l'écriture (diff)</strong> — ou <strong>Ctrl+S</strong> — relis le diff, puis <strong>Appliquer</strong>. Rien ne s'écrit sur le disque sans cette validation.</p>
+                <div id="ws-diff" class="ws-diff"></div>
+              </div>
+              <aside class="code-agent" id="code-agent-pane">
+                <div class="code-agent-head">
+                  <img id="code-agent-avatar" class="identity-avatar code-agent-avatar" src="assets/presets/brume.jpg" alt="Avatar de l'assistant" />
+                  <div class="code-agent-id">
+                    <div id="code-agent-name">Axonys</div>
+                    <div id="code-agent-status" class="hint">Ouvre un workspace pour discuter avec l'agent.</div>
+                  </div>
+                </div>
+                <div class="row wrap code-agent-controls">
+                  <button type="button" class="filter-chip" id="code-mode-plan" aria-pressed="false">Plan</button>
+                  <button type="button" class="filter-chip" id="code-mode-build" aria-pressed="true">Build</button>
+                  <select id="code-model" aria-label="Modèle de l'agent">
+                    <option value="">Auto (routage)</option>
+                    <option value="deepseek/deepseek-chat">DeepSeek Chat</option>
+                    <option value="qwen/qwen3-coder">Qwen 3 Coder</option>
+                    <option value="anthropic/claude-3.5-sonnet">Claude 3.5 Sonnet</option>
+                  </select>
+                </div>
+                <div class="row wrap code-chips">
+                  <button type="button" class="code-chip" data-prompt="Explique ce dépôt : structure, points d'entrée, et comment lancer et tester le projet.">✦ Expliquer ce dépôt</button>
+                  <button type="button" class="code-chip" data-prompt="Lance les tests pertinents pour ce workspace et résume les résultats.">✓ Lancer les tests</button>
+                  <button type="button" class="code-chip" data-prompt="Résume les changements git en cours (statut et diff).">⑂ Résumer les changements git</button>
+                </div>
+                <div id="code-agent-feed" class="code-agent-feed">
+                  <div class="hint">Discute avec l'agent sur ce dossier : explique, planifie, ou demande un changement — il agit dans le workspace, avec ta validation selon les règles.</div>
+                </div>
+                <div class="code-agent-input-row">
+                  <textarea id="code-agent-input" rows="2" placeholder="Demande à l'agent… (Entrée = envoyer)"></textarea>
+                  <button id="code-attach-file" type="button" title="Joindre le fichier courant de l'éditeur à la demande">📎</button>
+                  <button id="code-agent-send" type="button" class="primary">Envoyer</button>
+                  <button id="code-agent-stop" type="button" hidden>Stop</button>
+                </div>
+              </aside>
+              <aside id="context-panel" class="context-panel" hidden>
+                <div class="context-head">
+                  <h3 id="context-title">Détail</h3>
+                  <button id="context-close" type="button" aria-label="Fermer le panneau de détail">×</button>
+                </div>
+                <div id="context-body"></div>
+              </aside>
+            </div>
+            <div class="code-bottom pty-collapsed" id="code-bottom">
+              <div class="code-pane-head">
+                <span>Terminal</span>
+                <span class="row code-term-btns">
+                  <button type="button" class="code-task-chip" data-cmd="git status" title="Lance dans le terminal one-shot">git status</button>
+                  <button type="button" class="code-task-chip" data-cmd="cargo test" title="Lance dans le terminal one-shot">cargo test</button>
+                  <button type="button" class="code-task-chip" data-cmd="git diff --stat" title="Lance dans le terminal one-shot">diff --stat</button>
+                  <button id="pty-start" type="button" class="primary">Démarrer le terminal</button>
+                <button id="pty-stop" type="button" disabled>Arrêter</button>
+                </span>
+              </div>
+              <div id="pty-terminal" class="pty-terminal"></div>
+              <p id="pty-status" class="hint"></p>
+              <details class="details-box" id="oneshot-details"><summary>Terminal one-shot (manuel)</summary>
+              <h3>Terminal (one-shot)</h3>
+              <input id="exec-cmd" type="text" placeholder="cargo test" />
+              <div class="row wrap">
+                <input id="exec-cwd" type="text" placeholder="sous-dossier de travail (optionnel)" />
+                <input id="exec-timeout" type="number" value="120" min="1" max="3600" title="Timeout (secondes)" />
+              </div>
+              <div class="row">
+                <button id="exec-run" type="button" class="primary">Exécuter</button>
+                <button id="exec-cancel" type="button">Annuler</button>
+              </div>
+              <pre id="exec-out"></pre>
+                            </details>
+              <details class="details-box" id="git-details"><summary>Git — sortie</summary>
+                <pre id="git-out"></pre>
+              </details>
+              <details class="details-box">
+                <summary>Journal d'audit local</summary>
+                <div class="row">
+                  <button id="audit-refresh" type="button">Actualiser le journal</button>
+                </div>
+                <pre id="audit-out"></pre>
+              </details>
+            </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="page" id="page-settings" hidden>
+          <h1>Réglages</h1>
+          <section>
+            <h2>Machine &amp; réglages proactifs</h2>
+            <div class="row">
+              <button id="probe-btn" type="button">Tester la machine</button>
+              <button id="settings-refresh" type="button">Actualiser réglages &amp; activité</button>
+            </div>
+            <p id="probe-out"></p>
+            <pre id="settings-out"></pre>
+            <h3>Réglages proactifs (synchronisés)</h3>
+            <p class="hint">Modifiés ici = modifiés aussi sur Android (même compte, même serveur — source de vérité unique).</p>
+            <div class="row wrap">
+              <label><span><input id="set-enabled" type="checkbox" /> Agent proactif activé</span></label>
+              <label><span><input id="set-discrete" type="checkbox" /> Mode discret</span></label>
+            </div>
+            <div class="row wrap">
+              <label>Silence de <input id="set-quiet-start" type="time" /></label>
+              <label>à <input id="set-quiet-end" type="time" /></label>
+              <label>Briefing à <input id="set-briefing" type="time" /></label>
+              <label class="daily-limit-control">Limite notifications par jour
+                <span class="daily-limit-value" id="set-daily-limit-value">10</span>
+                <input id="set-daily-limit" type="range" min="0" max="50" value="10" aria-label="Limite quotidienne de notifications" />
+                <span><input id="set-daily-unlimited" type="checkbox" /> Illimitée</span>
+              </label>
+            </div>
+            <div class="row wrap">
+              <label>Scénarios
+                <span><input id="set-sc-morning_briefing" type="checkbox" /> Briefing matinal</span>
+                <span><input id="set-sc-task_due" type="checkbox" /> Échéances de tâches</span>
+                <span><input id="set-sc-calendar_prep" type="checkbox" /> Préparation agenda</span>
+              </label>
+              <label>Style
+                <select id="set-style">
+                  <option value="sobre">Sobre</option>
+                  <option value="personnalise">Personnalisé</option>
+                </select>
+              </label>
+              <label>Autonomie
+                <select id="set-autonomy">
+                  <option value="consultative">Consultative</option>
+                  <option value="bounded">Bornée</option>
+                  <option value="manual">Manuelle</option>
+                </select>
+              </label>
+            </div>
+            <details class="details-box"><summary>Autonomie &amp; règles de silence (avancé)</summary>
+<div class="row wrap">
+              <label>Fuseau horaire <input id="set-timezone" type="text" placeholder="Europe/Paris" /></label>
+              <label>Autonomie e-mails
+                <select id="set-lvl-email"><option>0</option><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option></select>
+              </label>
+              <label>Autonomie agenda
+                <select id="set-lvl-calendar"><option>0</option><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option></select>
+              </label>
+              <label>Autonomie tâches
+                <select id="set-lvl-tasks"><option>0</option><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option></select>
+              </label>
+              <label>Autonomie journée
+                <select id="set-lvl-day_planning"><option>0</option><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option></select>
+              </label>
+            </div>
+            <div class="row wrap">
+              <label>Auto-confirmations tâches
+                <select id="set-dom-tasks">
+                  <option value="consultative">Consultatif</option>
+                  <option value="bounded">Borné</option>
+                  <option value="manual">Manuel</option>
+                </select>
+              </label>
+              <label>Auto-confirmations journée
+                <select id="set-dom-day_planning">
+                  <option value="consultative">Consultatif</option>
+                  <option value="bounded">Borné</option>
+                  <option value="manual">Manuel</option>
+                </select>
+              </label>
+            </div>
+            <h4>Règles de silence par type de proposition</h4>
+            <div id="approval-rules"></div>
+            <div class="row wrap">
+              <select id="approval-new-type"></select>
+              <select id="approval-new-value">
+                <option value="mute">Silencier</option>
+                <option value="allow">Autoriser</option>
+                <option value="block">Bloquer</option>
+              </select>
+              <button id="approval-add" type="button">Ajouter la règle</button>
+            </div>
+            </details>
+            <div class="row">
+              <button id="set-save" type="button" class="primary">Enregistrer (synchronise Android)</button>
+            </div>
+            <p id="set-status" role="status"></p>
+            <div id="activity-list"></div>
+          </section>
+        </div>
+
+        <div class="page" id="page-centre" hidden>
+          <h1>Centre de contrôle</h1>
+          <p class="hint">Le pilotage de l'agent, comme sur Android — même compte, mêmes valeurs, mêmes leviers.</p>
+          <div class="row wrap" role="tablist" aria-label="Sections du centre">
+            <button type="button" class="filter-chip centre-tab" data-centre-tab="apercu" aria-pressed="true">Aperçu</button>
+            <button type="button" class="filter-chip centre-tab" data-centre-tab="identite" aria-pressed="false">Identité</button>
+            <button type="button" class="filter-chip centre-tab" data-centre-tab="usage" aria-pressed="false">Usage &amp; attention</button>
+          </div>
+          <section>
+            <h2>État de l'agent</h2>
+            <div class="row">
+              <button id="centre-refresh" type="button" class="primary">Actualiser le centre</button>
+            </div>
+            <div id="centre-status"></div>
+            <h3>Agent de code (Discussion)</h3>
+            <p class="hint">Workspace, mode Plan/Build et modèle utilisés quand un message de la Discussion devient une tâche d'agent.</p>
+            <div class="row wrap">
+              <label>Workspace <select id="chat-ws"></select></label>
+              <button id="chat-ws-pick" type="button">Dossier…</button>
+              <button type="button" class="filter-chip" id="agent-mode-plan" aria-pressed="false">Plan</button>
+              <button type="button" class="filter-chip" id="agent-mode-build" aria-pressed="true">Build</button>
+              <label>Modèle <select id="chat-model" class="model-select" aria-label="Modèle">
+                  <option value="">Auto (routage)</option>
+                  <option value="deepseek/deepseek-chat">DeepSeek Chat</option>
+                  <option value="qwen/qwen3-coder">Qwen 3 Coder</option>
+                  <option value="anthropic/claude-3.5-sonnet">Claude 3.5 Sonnet</option>
+                </select></label>
+            </div>
+            <p id="agent-status-line" class="hint"></p>
+            <details class="details-box"><summary>Distant — téléphone → PC</summary>
+            <h2>Distant — ce PC piloté par ton téléphone</h2>
+            <p class="hint">Appaire ce PC, puis envoie-lui des ordres depuis l'app Android (Réglages → PC distant). Chaque ordre s'exécute ici après confirmation à l'écran — ou sans confirmation si une règle ci-dessous le couvre.</p>
+            <div class="row wrap">
+              <button id="pair-start-btn" type="button" class="primary">Appairer ce PC</button>
+              <button id="devices-refresh" type="button">Appareils appairés</button>
+            </div>
+            <p id="pair-info"></p>
+            <div id="device-list"></div>
+            <h3>Règles de pré-autorisation</h3>
+            <p class="hint">Pour le workspace courant : les ordres du téléphone dont la commande commence par ce préfixe s'exécutent sans confirmation, jusqu'à expiration. Révocables à tout moment.</p>
+            <div class="row wrap">
+              <input id="rule-prefix" type="text" placeholder="Préfixe, ex. git status" />
+              <select id="rule-ttl">
+                <option value="1">1 heure</option>
+                <option value="24" selected>24 heures</option>
+                <option value="168">7 jours</option>
+              </select>
+              <button id="rule-add-btn" type="button">Ajouter la règle</button>
+            </div>
+            <div id="rule-list"></div>
+            <div class="row">
+              <button id="orders-refresh" type="button">Vérifier les ordres maintenant</button>
+            </div>
+            <p id="orders-info" class="hint"></p>
+          </details>
+
+          </section>
+          <section>
+            <h2>Identité d'Axonys</h2>
+            <div class="row wrap">
+              <img id="id-preview" class="avatar-wrap" style="width:52px;height:52px;border-radius:50%;object-fit:cover;border:1px solid var(--outline-strong)" src="assets/presets/brume.jpg" alt="Avatar de l'assistant" />
+              <label>Nom <input id="id-name" type="text" maxlength="24" /></label>
+              <label>Avatar
+                <select id="id-preset">
+                  <option value="nova">Nova</option>
+                  <option value="bibo">Bibo</option>
+                  <option value="zephyr">Zephyr</option>
+                  <option value="miette">Miette</option>
+                  <option value="felix">Felix</option>
+                  <option value="brume">Brume</option>
+                </select>
+              </label>
+              <label>Thème de l'assistant
+                <select id="id-theme">
+                  <option value="system">Système</option>
+                  <option value="light">Clair</option>
+                  <option value="dark">Sombre</option>
+                  <option value="blue">Bleu nuit</option>
+                  <option value="violet">Violet</option>
+                  <option value="green">Vert clair</option>
+                  <option value="turquoise">Turquoise</option>
+                  <option value="rose">Rose</option>
+                </select>
+              </label>
+              <label>Voix <input id="id-voice" type="text" placeholder="(défaut)" maxlength="120" /></label>
+            </div>
+            <div class="row">
+              <button id="id-save" type="button" class="primary">Enregistrer l'identité</button>
+            </div>
+            <p id="id-status" role="status"></p>
+          </section>
+          <section>
+            <h2>Usage &amp; attention (7 jours)</h2>
+            <div class="row">
+              <button id="usage-refresh" type="button">Actualiser usage &amp; attention</button>
+            </div>
+            <pre id="usage-out"></pre>
+            <pre id="attention-out"></pre>
+          </section>
+        </div>
+      </main>
+    </div>
+    <div id="palette" class="palette-overlay" hidden>
+      <div class="palette-box" role="dialog" aria-label="Palette de commandes">
+        <input id="palette-input" type="text" placeholder="Aller à… (page, fil, action)" autocomplete="off" />
+        <div id="palette-list"></div>
+      </div>
+    </div>
+  </body>
+</html>
