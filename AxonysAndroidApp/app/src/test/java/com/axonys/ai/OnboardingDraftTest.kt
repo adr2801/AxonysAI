@@ -106,4 +106,25 @@ class OnboardingDraftTest {
         // capture une fois, le changement de compte en cours de boucle
         // ne peut pas faire envoyer au mauvais compte.
     }
+
+    @Test
+    fun anonymousTransferFingerprintIsStableAndContentBound() {
+        val buckets = listOf("anon-b" to 2, "anon-a" to 4)
+        val fingerprint = OnboardingDraftLogic.anonymousTransferFingerprint(buckets)
+        // Stable quel que soit l'ordre des seaux.
+        assertEquals(
+            fingerprint,
+            OnboardingDraftLogic.anonymousTransferFingerprint(buckets.reversed())
+        )
+        // Un contenu nouveau change l'empreinte (reproposition légitime).
+        assertTrue(
+            fingerprint != OnboardingDraftLogic.anonymousTransferFingerprint(
+                listOf("anon-a" to 5, "anon-b" to 2))
+        )
+        assertEquals(16, fingerprint.length)
+        assertEquals(
+            "anon_transfer_dismissed_compte-1",
+            OnboardingDraftLogic.anonymousTransferDismissalKey("compte-1")
+        )
+    }
 }

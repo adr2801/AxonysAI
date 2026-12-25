@@ -11,6 +11,7 @@ import android.view.Gravity
 import android.view.WindowManager
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.ComposeView
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
@@ -182,9 +183,15 @@ class AxonysOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwner 
             var lastPersistAt = 0L
             setContent {
                 val islandStateData by AxonysIslandManager.islandState.collectAsState()
+                val assistantName = remember { cachedAssistantName(this@AxonysOverlayService) }
+                val assistantIdentity = remember {
+                    cachedAssistantIdentity(this@AxonysOverlayService)
+                }
                 AxonysIsland(
                     state = islandStateData.state,
                     message = islandStateData.message,
+                    assistantName = assistantName,
+                    identity = assistantIdentity,
                     xrMode = islandStateData.xrMode,
                     isComplex = islandStateData.isComplex,
                     isStealth = islandStateData.isStealth,

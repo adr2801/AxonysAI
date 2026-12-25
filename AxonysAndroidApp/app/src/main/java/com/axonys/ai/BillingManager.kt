@@ -122,6 +122,22 @@ class BillingManager(
             ?: onError("Produit Play non chargé: $productId")
     }
 
+    /** Prix localisé Play du produit (null tant que le catalogue n'est pas
+     *  chargé ou si Play ne fournit aucun prix) : l'écran d'achat ne doit
+     *  jamais proposer un achat sans prix affiché (audit v9). */
+    fun formattedPrice(productId: String): String? = synchronized(productsById) {
+        val product = productsById[productId] ?: return null
+        product.oneTimePurchaseOfferDetailsList?.firstOrNull()?.formattedPrice
+            ?: product.subscriptionOfferDetails?.firstOrNull()
+                ?.pricingPhases?.pricingPhaseList?.firstOrNull()?.formattedPrice
+    }
+
+    /** Prix connus par produit, pour l'écran d'achat. */
+    fun productPrices(): Map<String, String> =
+        AxonysProduct.entries.mapNotNull { product ->
+            formattedPrice(product.productId)?.let { product.productId to it }
+        }.toMap()
+
     fun launch(activity: Activity, product: ProductDetails) {
         val offer = product.subscriptionOfferDetails?.firstOrNull()?.offerToken
         val params = BillingFlowParams.ProductDetailsParams.newBuilder()

@@ -58,8 +58,8 @@ fun ProfileSummaryScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         AxonysScreenTitle(
-            title = "Votre fiche Axonys",
-            subtitle = "Infos declarees par vous, modifiables a tout moment."
+            title = "Ta fiche Axonys",
+            subtitle = "Infos déclarées par toi, modifiables à tout moment."
         )
 
         Spacer(modifier = Modifier.height(8.dp))
@@ -82,7 +82,13 @@ fun ProfileSummaryScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
-                        text = profile.onboardingStatus.replaceFirstChar { it.uppercase() },
+                        text = when (profile.onboardingStatus) {
+                            "completed" -> "Terminée"
+                            "in_progress" -> "En cours"
+                            "skipped" -> "Passée"
+                            "not_started" -> "Pas encore commencée"
+                            else -> profile.onboardingStatus.replaceFirstChar { it.uppercase() }
+                        },
                         style = MaterialTheme.typography.bodyMedium.copy(
                             fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
                         ),
@@ -92,29 +98,21 @@ fun ProfileSummaryScreen(
 
                 if (profile.profile.isNotEmpty()) {
                     Text(
-                        text = "Ce que vous avez declare",
+                        text = "Ce que tu as déclaré",
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     profile.profile.entries.forEach { (key, value) ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
                             Text(
                                 text = onboardingQuestionLabel(key),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = when (val v = value) {
-                                    is List<*> -> v.joinToString(", ")
-                                    is Map<*, *> -> v.entries.joinToString(", ") { "${it.key}: ${it.value}" }
-                                    else -> v.toString()
-                                },
-                                style = MaterialTheme.typography.bodyMedium,
+                                text = formatDeclaredValue(value, key),
+                                style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
@@ -122,7 +120,7 @@ fun ProfileSummaryScreen(
                     }
                 } else {
                     Text(
-                        text = "Aucune information declaree pour le moment.",
+                        text = "Aucune information déclarée pour le moment.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -136,20 +134,20 @@ fun ProfileSummaryScreen(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
-                        text = "Provenance : declare par vous lors de l'onboarding Board.",
+                        text = "Provenance : déclaré par toi lors de l'onboarding.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     profile.createdAt?.let {
                         Text(
-                            text = "Cree le : $it",
+                            text = "Créé le : $it",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     profile.updatedAt?.let {
                         Text(
-                            text = "Modifie le : $it (revision ${profile.profileRevision})",
+                            text = "Modifié le : $it (révision ${profile.profileRevision})",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -198,4 +196,22 @@ fun ProfileSummaryScreen(
             )
         }
     }
+}
+
+/** Valeur déclarée lisible (v17/Y3) : jamais de dump brut type Map/List Gson,
+ *  et les codes d'options deviennent leurs libellés humains. */
+private fun formatDeclaredValue(value: Any?, questionId: String? = null): String = when (value) {
+    null -> "—"
+    is Boolean -> if (value) "Oui" else "Non"
+    is List<*> -> value.joinToString(", ") { formatDeclaredValue(it, questionId) }
+    is Map<*, *> -> value.entries.joinToString(", ") { (key, nested) ->
+        "${onboardingQuestionLabel(key.toString())} : ${formatDeclaredValue(nested)}"
+    }
+    is String -> if (questionId != null) optionLabelFor(questionId, value) else value
+    is Number -> if (value.toDouble() % 1.0 == 0.0) {
+        value.toLong().toString()
+    } else {
+        value.toString()
+    }
+    else -> value.toString()
 }

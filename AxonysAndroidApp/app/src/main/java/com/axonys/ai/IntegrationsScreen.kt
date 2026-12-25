@@ -14,9 +14,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.font.FontWeight
 import com.axonys.ai.ui.components.AxonysCaption
 import com.axonys.ai.ui.components.AxonysDialog
+import com.axonys.ai.ui.components.AxonysErrorState
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccessTime
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Error
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CoroutineScope
@@ -49,6 +51,14 @@ fun IntegrationsScreen(
     var loading by remember { mutableStateOf(true) }
     var screenErr: String? by remember { mutableStateOf(null) }
     var revokeConfirmServerId by remember { mutableStateOf<String?>(null) }
+    var workerConsentServerId by remember { mutableStateOf<String?>(null) }
+    var workerConsentTools by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var serverActionLoadingId by remember { mutableStateOf<String?>(null) }
+    // Phase 6 : accès Google réellement accordés + quarantaine e-mail niveau 0.
+    var googleStatus by remember { mutableStateOf<GoogleOAuthStatusResponse?>(null) }
+    var quarantine by remember { mutableStateOf<List<EmailQuarantineItem>>(emptyList()) }
+    var quarantineBusyId by remember { mutableStateOf<String?>(null) }
+    var quarantineNotice by remember { mutableStateOf<String?>(null) }
 
     var showAddForm by remember { mutableStateOf(false) }
     var newServerName by remember { mutableStateOf("") }
@@ -84,6 +94,9 @@ fun IntegrationsScreen(
             integrations = ints.integrations
             val cat = repository.getIntegrationCatalog(identityToken)
             catalog = cat.catalog
+            googleStatus = runCatching { repository.getGoogleOAuthStatus(identityToken) }.getOrNull()
+            quarantine = runCatching { repository.getEmailQuarantine(identityToken).quarantine }
+                .getOrDefault(emptyList())
         } catch (e: IOException) {
             screenErr = "Réseau indisponible : ${e.message}"
         } catch (e: HttpException) {
@@ -114,6 +127,9 @@ fun IntegrationsScreen(
                 capabilities = caps
                 val ints = repository.getIntegrations(identityToken)
                 integrations = ints.integrations
+                googleStatus = runCatching { repository.getGoogleOAuthStatus(identityToken) }.getOrNull()
+                quarantine = runCatching { repository.getEmailQuarantine(identityToken).quarantine }
+                    .getOrDefault(emptyList())
             } catch (e: IOException) {
                 screenErr = "Réseau indisponible : ${e.message}"
             } catch (e: HttpException) {
@@ -140,11 +156,15 @@ fun IntegrationsScreen(
                 onClick = { onClose() },
                 modifier = Modifier.padding(bottom = 8.dp)
             ) {
-                Text(text = "✕", style = MaterialTheme.typography.labelLarge)
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = "Fermer",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
         Text(
-            text = "Vos connexions aux services externes. Chaque connexion est isolée par compte et peut être révoquée à tout moment.",
+            text = "Tes connexions aux services externes. Chaque connexion est isolée par compte et peut être révoquée à tout moment.",
             style = MaterialTheme.typography.bodyMedium,
             modifier = Modifier.padding(bottom = 16.dp)
         )
@@ -159,31 +179,17 @@ fun IntegrationsScreen(
         } else if (screenErr != null) {
             val errMsg = screenErr!!
             val isAuthError = errMsg == "AUTH_REQUIRED" || errMsg.contains("401") || errMsg.contains("expired") || errMsg.contains("Token")
-            Box(
-                modifier = Modifier.fillMaxWidth(),
-                contentAlignment = androidx.compose.ui.Alignment.Center
-            ) {
-                Column(
-                    horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally
-                ) {
-                    Text(
-                        text = if (isAuthError) "Votre session a expiré." else "Impossible de charger les connecteurs : $errMsg",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = if (isAuthError) Color(0xFFB3261E) else Color(0xFFE1E1E1),
-                        modifier = Modifier.padding(16.dp)
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    if (isAuthError) {
-                        Button(onClick = { onReconnect() }) {
-                            Text("Se reconnecter")
-                        }
-                    } else {
-                        Button(onClick = { refresh() }) {
-                            Text("Actualiser")
-                        }
-                    }
-                }
-            }
+            // Phase 9 (§12) : état erreur partagé, cause humaine — jamais
+            // le code/message serveur brut à l'écran.
+            AxonysErrorState(
+                message = if (isAuthError) {
+                    "Ta session a expiré."
+                } else {
+                    "Impossible de charger les connecteurs. Vérifie ta connexion, puis réessaie."
+                },
+                actionLabel = if (isAuthError) "Se reconnecter" else "Réessayer",
+                onAction = if (isAuthError) ({ onReconnect() }) else ({ refresh() })
+            )
         } else {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
@@ -207,6 +213,7 @@ fun IntegrationsScreen(
                             onConnect = { },
                             onRevoke = { revokeConfirmServerId = "google_workspace" },
                             onEnableWorker = { },
+                            onToggleStatus = { },
                             isLoading = false
                         )
                     }
@@ -243,8 +250,45 @@ fun IntegrationsScreen(
                             },
                             onRevoke = { },
                             onEnableWorker = { },
+                            onToggleStatus = { },
                             isLoading = false
                         )
+                    }
+                }
+
+                // Accès Google réellement accordés (Phase 6) : lecture seule
+                // par défaut, écriture seulement si le scope a été accordé.
+                val grantedLines = buildList {
+                    googleStatus?.sources?.get("gmail")?.let { source ->
+                        if (source.granted) add(
+                            "Gmail : lecture" +
+                                if (source.can_compose) " + brouillons et envoi confirmé" else ""
+                        )
+                    }
+                    googleStatus?.sources?.get("calendar")?.let { source ->
+                        if (source.granted) add(
+                            "Agenda : lecture" + if (source.can_write) " + écriture" else ""
+                        )
+                    }
+                    googleStatus?.sources?.get("drive")?.let { source ->
+                        if (source.granted) add("Drive : lecture")
+                    }
+                }
+                if (grantedLines.isNotEmpty()) {
+                    item {
+                        Column(modifier = Modifier.padding(top = 8.dp)) {
+                            Text(
+                                "Accès accordés",
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            grantedLines.forEach { line ->
+                                Text(
+                                    "• $line",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -269,39 +313,142 @@ fun IntegrationsScreen(
                         },
                         onRevoke = { revokeConfirmServerId = item.id },
                         onEnableWorker = {
+                            workerConsentServerId = item.id
+                            workerConsentTools = integrationToolNames(item).toSet()
+                        },
+                        onToggleStatus = {
                             appScope.launch {
+                                val nextStatus = if (item.status == "paused") "active" else "paused"
+                                serverActionLoadingId = item.id
                                 try {
-                                    val tools = item.catalog_entry?.get("tools")?.let { it as? List<*> }?.map { it.toString() } ?: emptyList()
-                                    repository.setMcpWorkerConsent(identityToken, item.id, tools)
-                                    loading = true
-                                    val ints = repository.getIntegrations(identityToken)
-                                    integrations = ints.integrations
-                                    loading = false
+                                    repository.setMcpServerStatus(identityToken, item.id, nextStatus)
+                                    refresh()
                                 } catch (e: IOException) {
                                     screenErr = "Réseau indisponible : ${e.message}"
-                                    loading = false
                                 } catch (e: HttpException) {
                                     screenErr = "Erreur serveur : ${e.code()}"
-                                    loading = false
                                 } catch (e: Exception) {
-                                    Log.e("IntegrationsScreen", "Unexpected error enabling worker consent", e)
+                                    Log.e("IntegrationsScreen", "Unexpected error changing MCP status", e)
                                     screenErr = "Erreur inattendue"
-                                    loading = false
+                                } finally {
+                                    serverActionLoadingId = null
                                 }
                             }
                         },
-                        isLoading = false
+                        isLoading = serverActionLoadingId == item.id,
+                        mcpWorkerEnabled = capabilities?.mcp_worker_enabled == true
                     )
                 }
 
-                val declaredIds = integrations.map { it.id }.toSet()
-                val availableCatalog = catalog.filter { it.id !in declaredIds }
+                // Quarantaine e-mail niveau 0 (Phase 6) : libérable en
+                // proposition Décisions ou jetable, jamais silencieuse.
+                if (quarantine.isNotEmpty()) {
+                    item {
+                        Column(modifier = Modifier.padding(top = 16.dp, bottom = 4.dp)) {
+                            Text(
+                                "E-mails en quarantaine",
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            )
+                            AxonysCaption(
+                                text = "Copies reçues mises de côté (authentification ou " +
+                                    "contenu douteux). Libère pour en faire une proposition " +
+                                    "en Décisions, ou jette définitivement."
+                            )
+                        }
+                    }
+                    items(quarantine, key = { it.id }) { row ->
+                        Column(modifier = Modifier.padding(vertical = 6.dp)) {
+                            Text(
+                                row.subject.ifBlank { "(sans objet)" },
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 2
+                            )
+                            Text(
+                                listOfNotNull(
+                                    row.from_address.takeIf { it.isNotBlank() },
+                                    row.reason.takeIf { it.isNotBlank() },
+                                    row.attachment_names.takeIf { it.isNotEmpty() }
+                                        ?.joinToString(", ")
+                                ).joinToString(" · "),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2
+                            )
+                            row.body_excerpt?.takeIf { it.isNotBlank() }?.let { excerpt ->
+                                Text(
+                                    excerpt,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 3
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                TextButton(
+                                    onClick = {
+                                        quarantineBusyId = row.id
+                                        appScope.launch {
+                                            try {
+                                                repository.releaseEmailQuarantine(identityToken, row.id)
+                                                quarantine = quarantine.filter { it.id != row.id }
+                                                quarantineNotice =
+                                                    "Copie libérée : proposition ajoutée à Décider."
+                                            } catch (e: Exception) {
+                                                quarantineNotice =
+                                                    "Libération impossible pour le moment. Réessaie."
+                                            } finally {
+                                                quarantineBusyId = null
+                                            }
+                                        }
+                                    },
+                                    enabled = quarantineBusyId == null,
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) { Text("Libérer") }
+                                TextButton(
+                                    onClick = {
+                                        quarantineBusyId = row.id
+                                        appScope.launch {
+                                            try {
+                                                repository.discardEmailQuarantine(identityToken, row.id)
+                                                quarantine = quarantine.filter { it.id != row.id }
+                                                quarantineNotice = "Copie jetée définitivement."
+                                            } catch (e: Exception) {
+                                                quarantineNotice =
+                                                    "Suppression impossible pour le moment. Réessaie."
+                                            } finally {
+                                                quarantineBusyId = null
+                                            }
+                                        }
+                                    },
+                                    enabled = quarantineBusyId == null,
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) { Text("Jeter") }
+                            }
+                        }
+                    }
+                    quarantineNotice?.let { notice ->
+                        item {
+                            Text(
+                                notice,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+
+                val availableCatalog = availableCatalogEntries(
+                    catalog, integrations.map { it.name }, workspaceConnected
+                )
                 if (availableCatalog.isNotEmpty()) {
                     item {
                         Text(
                             text = "Catalogue disponible",
                             style = MaterialTheme.typography.titleMedium.copy(
-                                color = Color(0xFF666666)
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             ),
                             modifier = Modifier.padding(top = 16.dp, bottom = 8.dp)
                         )
@@ -331,7 +478,9 @@ fun IntegrationsScreen(
                             },
                             onRevoke = { },
                             onEnableWorker = { },
-                            isLoading = false
+                            onToggleStatus = { },
+                            isLoading = false,
+                            description = entry.description
                         )
                     }
                 }
@@ -420,6 +569,92 @@ fun IntegrationsScreen(
             }
         }
 
+        workerConsentServerId?.let { serverId ->
+            val item = integrations.firstOrNull { it.id == serverId }
+            val availableTools = item?.let(::integrationToolNames).orEmpty()
+            if (item?.worker_enabled == true) {
+                AxonysDialog(
+                    title = "Révoquer l’accès worker ?",
+                    message = "Le worker ne pourra plus lire ce connecteur en arrière-plan. La connexion OAuth ou Bearer reste intacte.",
+                    confirmLabel = "Révoquer worker",
+                    onConfirm = {
+                        workerConsentServerId = null
+                        appScope.launch {
+                            try {
+                                repository.revokeMcpWorkerConsent(identityToken, serverId)
+                                refresh()
+                            } catch (e: IOException) {
+                                screenErr = "Réseau indisponible : ${e.message}"
+                            } catch (e: HttpException) {
+                                screenErr = "Erreur serveur : ${e.code()}"
+                            } catch (e: Exception) {
+                                Log.e("IntegrationsScreen", "Unexpected error revoking worker consent", e)
+                                screenErr = "Erreur inattendue"
+                            }
+                        }
+                    },
+                    dismissLabel = "Annuler",
+                    onDismiss = { workerConsentServerId = null }
+                )
+            } else {
+                AlertDialog(
+                    onDismissRequest = { workerConsentServerId = null },
+                    title = { Text("Autoriser les lectures en arrière-plan ?") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Choisis uniquement les outils dont le worker a besoin. Aucun outil d’écriture ne sera autorisé.")
+                            availableTools.forEach { tool ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+                                ) {
+                                    Checkbox(
+                                        checked = tool in workerConsentTools,
+                                        onCheckedChange = { checked ->
+                                            workerConsentTools = if (checked) {
+                                                workerConsentTools + tool
+                                            } else {
+                                                workerConsentTools - tool
+                                            }
+                                        }
+                                    )
+                                    Text(tool)
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(
+                            enabled = workerConsentTools.isNotEmpty()
+                                && capabilities?.mcp_worker_enabled == true,
+                            onClick = {
+                                val tools = workerConsentTools.toList()
+                                workerConsentServerId = null
+                                appScope.launch {
+                                    try {
+                                        repository.setMcpWorkerConsent(identityToken, serverId, tools)
+                                        refresh()
+                                    } catch (e: IOException) {
+                                        screenErr = "Réseau indisponible : ${e.message}"
+                                    } catch (e: HttpException) {
+                                        screenErr = "Erreur serveur : ${e.code()}"
+                                    } catch (e: Exception) {
+                                        Log.e("IntegrationsScreen", "Unexpected error enabling worker consent", e)
+                                        screenErr = "Erreur inattendue"
+                                    }
+                                }
+                            }
+                        ) { Text("Autoriser") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { workerConsentServerId = null }) {
+                            Text("Annuler")
+                        }
+                    }
+                )
+            }
+        }
+
         revokeConfirmServerId?.let { serverId ->
             AxonysDialog(
                 title = "Révoquer ce connecteur ?",
@@ -429,7 +664,14 @@ fun IntegrationsScreen(
                     revokeConfirmServerId = null
                     appScope.launch {
                         try {
-                            repository.revokeMcpWorkerConsent(identityToken, serverId)
+                            if (serverId == "google_workspace") {
+                                repository.disconnectGoogleOAuth(identityToken)
+                            } else {
+                                runCatching {
+                                    repository.revokeMcpWorkerConsent(identityToken, serverId)
+                                }
+                                repository.clearMcpServerAuth(identityToken, serverId)
+                            }
                             refresh()
                         } catch (e: IOException) {
                             screenErr = "Réseau indisponible : ${e.message}"
@@ -446,6 +688,18 @@ fun IntegrationsScreen(
             )
         }
     }
+}
+
+private fun integrationToolNames(item: IntegrationItem): List<String> {
+    val catalogTools = item.catalog_entry?.get("tools")
+    val tools = when (catalogTools) {
+        is List<*> -> catalogTools.mapNotNull { it?.toString()?.trim()?.takeIf(String::isNotBlank) }
+        is Map<*, *> -> catalogTools.keys.mapNotNull { it?.toString()?.trim()?.takeIf(String::isNotBlank) }
+        else -> item.catalog_entry?.keys
+            ?.mapNotNull { it.trim().takeIf(String::isNotBlank) }
+            .orEmpty()
+    }
+    return tools.distinct()
 }
 
 @Composable
@@ -483,7 +737,7 @@ private fun AddServerForm(
 
     Card(
         modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFFF5F5F5))
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Text(
@@ -562,14 +816,17 @@ private fun IntegrationCard(
     onConnect: () -> Unit,
     onRevoke: () -> Unit,
     onEnableWorker: () -> Unit,
-    isLoading: Boolean
+    onToggleStatus: () -> Unit,
+    isLoading: Boolean,
+    mcpWorkerEnabled: Boolean = false,
+    description: String? = null
 ) {
     val connected = item.connected
     val statusColor = when (item.status) {
-        "connected" -> Color(0xFFE8F5E9).copy(alpha = 0.15f)
-        "paused" -> Color(0xFFF3E5F5).copy(alpha = 0.15f)
-        "error" -> Color(0xFFFFEBEE).copy(alpha = 0.15f)
-        else -> Color(0xFFF5F5F5).copy(alpha = 0.15f)
+        "connected" -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f)
+        "paused" -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.3f)
+        "error" -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.3f)
+        else -> MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.3f)
     }
 
     Card(
@@ -577,20 +834,20 @@ private fun IntegrationCard(
             .fillMaxWidth()
             .padding(bottom = 12.dp)
             .clickable { onConnect() },
-        colors = CardDefaults.cardColors(containerColor = statusColor.copy(alpha = 0.15f))
+        colors = CardDefaults.cardColors(containerColor = statusColor)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(modifier = Modifier.fillMaxWidth()) {
                 Box(
                     modifier = Modifier.size(32.dp)
-                        .background(Color(0xFFF5F5F5), CircleShape),
+                        .background(MaterialTheme.colorScheme.surfaceContainerLow, CircleShape),
                     contentAlignment = androidx.compose.ui.Alignment.Center
                 ) {
                     Text(
                         text = item.name.first().uppercase().toString(),
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontWeight = FontWeight.Bold,
-                            color = Color(0xFF1C1B1F)
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                     )
                 }
@@ -604,14 +861,14 @@ private fun IntegrationCard(
                     Text(
                         text = integrationStatusLabel(item.status),
                         style = MaterialTheme.typography.labelSmall.copy(
-                            color = Color(0xFF6200EE)
+                            color = MaterialTheme.colorScheme.primary
                         )
                     )
                 }
                 Text(
                     text = integrationAuthTypeLabel(item.auth_type),
                     style = MaterialTheme.typography.labelSmall.copy(
-                        color = Color(0xFF666666)
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     ),
                     modifier = Modifier.padding(start = 4.dp)
                 )
@@ -625,6 +882,14 @@ private fun IntegrationCard(
                     modifier = Modifier.weight(1f)
                 )
             }
+            description?.takeIf { it.isNotBlank() }?.let { text ->
+                Text(
+                    text = text,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+            }
 
             item.last_call_at?.let { lastCall ->
                 Spacer(modifier = Modifier.height(8.dp))
@@ -633,10 +898,10 @@ private fun IntegrationCard(
                         imageVector = Icons.Default.AccessTime,
                         contentDescription = null,
                         modifier = Modifier.size(16.dp),
-                        tint = Color(0xFF666666)
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
-                        text = "Dernier accès : $lastCall",
+                        text = "Dernier accès : ${TaskDeadlineCodec.display(lastCall)}",
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(start = 4.dp)
                     )
@@ -650,16 +915,26 @@ private fun IntegrationCard(
                         imageVector = Icons.Default.Error,
                         contentDescription = null,
                         modifier = Modifier.size(16.dp),
-                        tint = Color(0xFFB3261E)
+                        tint = MaterialTheme.colorScheme.error
                     )
                     Text(
-                        text = "Dernière erreur : $lastError",
+                        text = "Le dernier appel à ce service a échoué.",
                         style = MaterialTheme.typography.bodySmall.copy(
-                            color = Color(0xFFB3261E)
+                            color = MaterialTheme.colorScheme.error
                         ),
                         modifier = Modifier.padding(start = 4.dp)
                     )
                 }
+            }
+
+            if (item.action_required) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "Action requise : reconnecter ou accorder les droits nécessaires.",
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        color = MaterialTheme.colorScheme.error
+                    )
+                )
             }
 
             Spacer(modifier = Modifier.height(12.dp))
@@ -683,9 +958,28 @@ private fun IntegrationCard(
                 if (connected) {
                     OutlinedButton(
                         onClick = { onEnableWorker() },
+                        enabled = mcpWorkerEnabled,
                         modifier = Modifier.padding(start = 8.dp)
                     ) {
-                        Text("Activer worker")
+                        Text(
+                            if (!mcpWorkerEnabled) "Worker indisponible"
+                            else if (item.worker_enabled) "Worker actif"
+                            else "Activer worker"
+                        )
+                    }
+                }
+            }
+            if (connected && item.kind == "mcp") {
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = onToggleStatus,
+                    enabled = !isLoading,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    if (isLoading) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp))
+                    } else {
+                        Text(if (item.status == "paused") "Reprendre le connecteur" else "Mettre en pause")
                     }
                 }
             }

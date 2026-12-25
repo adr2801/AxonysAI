@@ -12,6 +12,14 @@ class TaskDeadlineCodecTest {
             LocalDateTime.of(2026, 10, 2, 12, 30), ZoneId.of("Europe/Paris")))
     }
 
+    @Test fun displayLooseFormatsSpaceSeparatedTimestamp() {
+        // Phase 9 (§12) : les horodatages mémoire « AAAA-MM-JJ HH:mm:ss »
+        // ne doivent plus fuiter tronqués à la date seule.
+        assertEquals("26/10/2026 14:32", TaskDeadlineCodec.displayLoose("2026-10-26 14:32:00"))
+        assertEquals("26/10/2026 14:32", TaskDeadlineCodec.displayLoose("2026-10-26T14:32:00"))
+        assertEquals("valeur libre", TaskDeadlineCodec.displayLoose("valeur libre"))
+    }
+
     @Test fun rejectsNonexistentDstTime() {
         assertNull(TaskDeadlineCodec.encode(LocalDateTime.of(2026, 3, 29, 2, 30), ZoneId.of("Europe/Paris")))
     }

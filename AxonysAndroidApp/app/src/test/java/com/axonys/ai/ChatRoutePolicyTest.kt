@@ -39,6 +39,14 @@ class ChatRoutePolicyTest {
     }
 
     @Test
+    fun routesAttachedImagesToCloudBecauseLocalModelIsTextOnly() {
+        // Le modèle local ne reçoit pas l'image : sans ce routage, il répond
+        // comme s'il la voyait. En ligne, l'image part au cloud.
+        assertTrue(ChatRoutePolicy.shouldRouteToCloud("Dis-moi ce que c'est", mlpDecision = false, hasImage = true))
+        assertFalse(ChatRoutePolicy.shouldRouteToCloud("Dis-moi ce que c'est", mlpDecision = false))
+    }
+
+    @Test
     fun keepsPlainConversationLocalWhenNoToolIsNeeded() {
         assertFalse(ChatRoutePolicy.shouldRouteToCloud("Je suis fatigué ce matin.", mlpDecision = false))
         assertFalse(ChatRoutePolicy.shouldRouteToCloud("Explique la différence entre un trou noir et une étoile.", mlpDecision = false))

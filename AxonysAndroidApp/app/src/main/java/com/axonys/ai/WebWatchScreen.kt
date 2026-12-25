@@ -65,8 +65,25 @@ fun WebWatchSection(
 ) {
     var showCreate by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<WebWatch?>(null) }
+    var historyFor by remember { mutableStateOf<WebWatch?>(null) }
 
-    LaunchedEffect(Unit) { viewModel.loadWebWatches() }
+    LaunchedEffect(Unit) { viewModel.loadWebWatches(); viewModel.refreshFollowRuns() }
+
+    historyFor?.let { target ->
+        LaunchedEffect(target.id) { viewModel.loadFollowHistory("web_watch", target.id) }
+        val historyKey = "web_watch:${target.id}"
+        FollowRunHistoryDialog(
+            title = "Passages — ${target.topic.ifBlank { "Veille" }}",
+            runs = if (viewModel.followHistoryKey == historyKey) {
+                viewModel.followHistoryRuns
+            } else viewModel.followHistory("web_watch", target.id),
+            loading = viewModel.followHistoryKey == historyKey && viewModel.followHistoryLoading,
+            error = if (viewModel.followHistoryKey == historyKey) viewModel.followHistoryError else null,
+            onRetry = { viewModel.loadFollowHistory("web_watch", target.id) },
+            onLaunchNow = { viewModel.runFollowNow("web_watch", target.id) },
+            onDismiss = { historyFor = null }
+        )
+    }
 
     if (pendingDelete != null) AxonysDialog(
         title = "Supprimer cette veille ?",
@@ -109,6 +126,7 @@ fun WebWatchSection(
             else -> {
                 viewModel.webWatches.forEach { watch ->
                     key(watch.id) {
+                        LaunchedEffect(watch.id) { viewModel.ensureLastFollowRun("web_watch", watch.id) }
                         val latestResult = viewModel.agentProposals.firstOrNull {
                             it.type == "web_digest" && it.arguments.proposalText("watch_id") == watch.id
                         }
@@ -119,9 +137,15 @@ fun WebWatchSection(
                             latestStatus = latestResult?.status,
                             latestProposalId = latestVisibleWebWatchProposalId(watch.id, viewModel.agentProposals),
                             onOpenChatProposal = onOpenChatProposal,
+                            bilanEnabled = viewModel.followBilanEnabled,
+                            consecutiveErrors = viewModel.consecutiveFollowErrors("web_watch", watch.id),
                             onActivate = { viewModel.setWebWatchStatus(watch.id, "active") },
                             onPause = { viewModel.setWebWatchStatus(watch.id, "paused") },
-                            onDelete = { pendingDelete = watch }
+                            onDelete = { pendingDelete = watch },
+                            lastRun = viewModel.lastFollowRun("web_watch", watch.id),
+                            runBusy = viewModel.followRunPendingRef == watch.id,
+                            onRunNow = { viewModel.runFollowNow("web_watch", watch.id) },
+                            onHistory = { historyFor = watch }
                         )
                     }
                 }
@@ -157,10 +181,16 @@ fun WebWatchCard(
     latestStatus: String? = null,
     latestProposalId: String? = null,
     onOpenChatProposal: (String) -> Unit = {},
+    bilanEnabled: Boolean? = null,
+    consecutiveErrors: Int = 0,
     initialReportOpen: Boolean = false,
     onActivate: () -> Unit,
     onPause: () -> Unit,
     onDelete: () -> Unit,
+    lastRun: FollowRunItem? = null,
+    runBusy: Boolean = false,
+    onRunNow: () -> Unit = {},
+    onHistory: () -> Unit = {},
     nowMillis: Long = System.currentTimeMillis()
 ) {
     var showReport by remember { mutableStateOf(initialReportOpen) }
@@ -175,8 +205,12 @@ fun WebWatchCard(
     AxonysCard {
         Column(verticalArrangement = Arrangement.spacedBy(AxonysSpacing.xs)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                // Titre d'intention d'abord (audit UI v14) : le sujet prime sur
+                // l'horaire technique, relégué en légende quand le sujet existe.
                 Text(
-                    webWatchScheduleSummary(watch.schedule_kind, watch.hour, watch.minute, watch.weekday),
+                    watch.topic.ifBlank {
+                        webWatchScheduleSummary(watch.schedule_kind, watch.hour, watch.minute, watch.weekday)
+                    },
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f)
@@ -184,7 +218,9 @@ fun WebWatchCard(
                 AxonysStatusChip(text = watchStatusLabel(watch.status), tone = watchStatusTone(watch.status))
             }
             if (watch.topic.isNotBlank()) {
-                Text("Sujet : ${watch.topic}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                AxonysCaption(
+                    text = webWatchScheduleSummary(watch.schedule_kind, watch.hour, watch.minute, watch.weekday)
+                )
             }
             // Domaines plutôt qu'URL brutes : lisible d'un coup d'œil.
             watch.urls.mapNotNull {
@@ -218,9 +254,18 @@ fun WebWatchCard(
                         Text("Voir dans la discussion")
                     }
                 }
-            } else if (watch.last_run_at != null) {
-                AxonysCaption(text = "Dernier passage sans résultat lisible.")
             }
+            // Journal de passages : le résultat du dernier passage est
+            // consultable même sans proposition (rien de nouveau explicite).
+            FollowRunLine(
+                lastRun = lastRun,
+                running = runBusy,
+                onRunNow = onRunNow,
+                onHistory = onHistory,
+                bilanEnabled = bilanEnabled,
+                consecutiveErrors = consecutiveErrors,
+                onOpenProposal = onOpenChatProposal
+            )
             Row(horizontalArrangement = Arrangement.spacedBy(AxonysSpacing.sm)) {
                 when (watch.status) {
                     "draft", "paused" -> AxonysOutlinedButton(

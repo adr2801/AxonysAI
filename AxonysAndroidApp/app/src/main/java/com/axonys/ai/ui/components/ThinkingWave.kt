@@ -21,6 +21,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import com.axonys.ai.IdentityProfileItem
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -35,7 +36,10 @@ import kotlin.math.sin
 fun AxonysPulseOrb(
     threadColor: Color,
     fast: Boolean = false,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    // Phase 9 (§12) : figée quand l'utilisateur a coupé les animations
+    // système (défaut lu du réglage ; paramétrable pour les captures).
+    reduceMotion: Boolean = rememberReduceMotion()
 ) {
     val duration = if (fast) 550 else 1300
     val transition = rememberInfiniteTransition(label = "pulse")
@@ -62,21 +66,23 @@ fun AxonysPulseOrb(
         AxonysColors.Emerald,
         AxonysColors.Amber
     )
+    val frozenPhase = if (reduceMotion) 0f else phase
+    val frozenBreath = if (reduceMotion) 1f else breath
     Canvas(modifier = modifier.fillMaxWidth().height(56.dp)) {
         val center = Offset(size.width / 2f, size.height / 2f)
         drawCircle(
             brush = Brush.radialGradient(
                 colors = listOf(threadColor.copy(alpha = 0.35f), Color.Transparent),
                 center = center,
-                radius = 52f * breath
+                radius = 52f * frozenBreath
             ),
-            radius = 52f * breath,
+            radius = 52f * frozenBreath,
             center = center
         )
         val orbitX = 34f
         val orbitY = 14f
         satelliteColors.forEachIndexed { index, color ->
-            val angle = phase + index * 2f * PI.toFloat() / 3f
+            val angle = frozenPhase + index * 2f * PI.toFloat() / 3f
             drawCircle(
                 color = color,
                 radius = 7f,
@@ -86,15 +92,40 @@ fun AxonysPulseOrb(
                 )
             )
         }
-        drawCircle(color = threadColor, radius = 9f * breath, center = center)
+        drawCircle(color = threadColor, radius = 9f * frozenBreath, center = center)
     }
 }
 
-/** Indicateur de chargement unique du chat : l'orbe + ligne de statut. */
+/** Indicateur de chargement unique du chat : l'orbe 56dp + ligne de statut.
+ *  TalkBack : TODO - liveRegion=Polite + role=ProgressBar pour l'orbe
+ *  (API Modifier.semantics instable sur Compose 1.12, à réactiver plus tard). */
 @Composable
-fun AxonysThinkingIndicator(status: String?, color: Color, fast: Boolean = false) {
-    Column(modifier = Modifier.fillMaxWidth()) {
-        AxonysPulseOrb(threadColor = color, fast = fast)
+fun AxonysThinkingIndicator(
+    status: String?,
+    color: Color,
+    fast: Boolean = false,
+    identity: IdentityProfileItem? = null,
+    avatarBytes: ByteArray? = null,
+    avatarPresence: AvatarPresenceState = AvatarPresenceState.THINKING,
+    // Phase 1 : écran voix en grand (96 dp) quand l'assistant écoute ou parle.
+    size: androidx.compose.ui.unit.Dp = 56.dp
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        // Phase 1 : l'avatar incarné remplace l'orbe quand l'identité du
+        // compte est connue (état animé par la présence réelle).
+        if (identity != null) {
+            AxonysAvatar(
+                identity = identity,
+                presence = avatarPresence,
+                size = size,
+                bitmapBytes = avatarBytes
+            )
+        } else {
+            AxonysPulseOrb(threadColor = color, fast = fast)
+        }
         status?.let {
             Text(
                 it,

@@ -47,7 +47,7 @@ fun OAuthNoticeDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
-                text = "Avant de vous connecter à Google",
+                text = "Avant de te connecter à Google",
                 style = MaterialTheme.typography.titleLarge,
             )
         },
@@ -59,7 +59,7 @@ fun OAuthNoticeDialog(
                             "l'avertissement « Google n'a pas vérifié cette application »."
                     } else {
                         "Google va ouvrir son écran d'autorisation pour confirmer " +
-                            "votre adresse e-mail et votre nom."
+                            "ton adresse e-mail et ton nom."
                     },
                     style = MaterialTheme.typography.bodyMedium,
                 )
@@ -68,41 +68,41 @@ fun OAuthNoticeDialog(
                     text = "Pourquoi ? Axonys est une application indépendante à diffusion " +
                         "limitée. Son projet Google n'a pas encore été vérifié par Google : " +
                         "un éventuel avertissement décrit ce statut, pas un problème de " +
-                        "sécurité de vos données.",
+                        "sécurité de tes données.",
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 if (workspace) {
                     Spacer(Modifier.height(12.dp))
                     Text(
-                        text = "Si l'avertissement apparaît, touchez « Paramètres avancés », " +
+                        text = "Si l'avertissement apparaît, touche « Paramètres avancés », " +
                             "puis « Continuer » (ou « Aller à Axonys »).",
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     Spacer(Modifier.height(12.dp))
                     Text(
-                        text = "Accès demandé : lecture de vos e-mails (Gmail), de votre " +
-                            "agenda et de votre Drive. Un brouillon ou un événement n'est créé " +
-                            "que lorsque vous le demandez explicitement.",
+                        text = "Accès demandé : lecture de tes e-mails (Gmail), de ton " +
+                            "agenda et de ton Drive. Un brouillon ou un événement n'est créé " +
+                            "que lorsque tu le demandes explicitement.",
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 } else {
                     Spacer(Modifier.height(12.dp))
                     Text(
-                        text = "Accès demandé : votre adresse e-mail et votre nom. " +
-                            "Aucun accès à vos e-mails, votre agenda ou votre Drive.",
+                        text = "Accès demandé : ton adresse e-mail et ton nom. " +
+                            "Aucun accès à tes e-mails, ton agenda ou ton Drive.",
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 }
                 Spacer(Modifier.height(12.dp))
                 Text(
-                    text = "Vos données ne sont ni vendues ni utilisées pour la publicité. " +
-                        "Vous pouvez révoquer cet accès à tout moment depuis votre compte Google " +
+                    text = "Tes données ne sont ni vendues ni utilisées pour la publicité. " +
+                        "Tu peux révoquer cet accès à tout moment depuis ton compte Google " +
                         "(Sécurité → Applications tierces).",
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 Spacer(Modifier.height(12.dp))
                 Text(
-                    text = "Une fois que vous aurez continué, cet écran ne s'affichera plus.",
+                    text = "Une fois que tu auras continué, cet écran ne s'affichera plus.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

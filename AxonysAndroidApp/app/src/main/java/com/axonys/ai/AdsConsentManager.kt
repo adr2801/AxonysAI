@@ -18,14 +18,10 @@ object AdsConsentManager {
 
     private fun initializeMobileAds(activity: Activity) {
         runCatching {
-            val testDeviceIds = listOf(
-                "027E27C13A08A49B0D005E06B87A473E",
-                AdRequest.DEVICE_ID_EMULATOR
-            )
             val config = RequestConfiguration.Builder()
-                .setTestDeviceIds(testDeviceIds)
-                .build()
-            MobileAds.setRequestConfiguration(config)
+            // Aucun appareil de test forcé (v12) : ni release ni debug ne
+            // déguisent les identifiants publicitaires réels.
+            MobileAds.setRequestConfiguration(config.build())
             MobileAds.initialize(activity)
         }
     }
@@ -41,7 +37,9 @@ object AdsConsentManager {
                 parameters,
                 {
                     UserMessagingPlatform.loadAndShowConsentFormIfRequired(activity) {
-                        canRequestAds = information.canRequestAds() || BuildConfig.DEBUG
+                        // Aucun contournement DEBUG (v12) : seul le consentement
+                        // UMP réel autorise les publicités, en debug comme en release.
+                        canRequestAds = information.canRequestAds()
                         if (canRequestAds) {
                             initializeMobileAds(activity)
                         }
@@ -49,7 +47,7 @@ object AdsConsentManager {
                 },
                 { error ->
                     Log.w("AdsConsent", "Consentement UMP indisponible (${error.errorCode}): ${error.message}")
-                    canRequestAds = information.canRequestAds() || information.consentStatus == ConsentInformation.ConsentStatus.NOT_REQUIRED || BuildConfig.DEBUG
+                    canRequestAds = information.canRequestAds() || information.consentStatus == ConsentInformation.ConsentStatus.NOT_REQUIRED
                     if (canRequestAds) {
                         initializeMobileAds(activity)
                     }
@@ -57,8 +55,12 @@ object AdsConsentManager {
             )
         } catch (e: Exception) {
             Log.e("AdsConsent", "Erreur initialisation consent: ${e.message}")
-            canRequestAds = true
-            initializeMobileAds(activity)
+            // Fail-closed (audits v9/v12) : sans consentement UMP certain,
+            // aucune publicité — y compris en debug (plus de bypass DEBUG).
+            canRequestAds = false
+            if (canRequestAds) {
+                initializeMobileAds(activity)
+            }
         }
     }
 }

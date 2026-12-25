@@ -53,7 +53,7 @@ class ProposalLabelsTest {
         assertEquals("En cours", responsibilityStatusLabel("active"))
         assertEquals("En attente de toi", responsibilityStatusLabel("waiting_for_user"))
         assertEquals("Échue", responsibilityStatusLabel("expired"))
-        assertEquals("whatever", responsibilityStatusLabel("whatever"))
+        assertEquals("État inconnu", responsibilityStatusLabel("whatever"))
     }
 
     @Test
@@ -86,7 +86,9 @@ class ProposalLabelsTest {
         assertEquals("some_future_type", agentFeedbackSourceLabel("some_future_type"))
         assertEquals("some_future_label", agentFeedbackCounterLabel("some_future_label"))
         assertEquals("Refusées/ignorées", agentProposalOutcomeLabel("dismissed"))
-        assertEquals("some_future_status", agentProposalOutcomeLabel("some_future_status"))
+        // Phase 9 : les statuts ne fuient plus bruts ; les identifiants de
+        // feedback (ensembles fermés serveur) restent en passthrough.
+        assertEquals("État inconnu", agentProposalOutcomeLabel("some_future_status"))
     }
 
     @Test

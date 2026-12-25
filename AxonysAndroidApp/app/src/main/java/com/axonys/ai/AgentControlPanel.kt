@@ -12,11 +12,18 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -30,6 +37,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,7 +50,7 @@ import java.util.Locale
 data class AgentPanelOverviewState(
     val status: String,
     val enabled: Boolean,
-    val autonomyEnabled: Boolean,
+    val autonomyByDomain: Map<String, String> = emptyMap(),
     val signedIn: Boolean,
     val pending: Boolean = false,
     val statusMessage: String? = null
@@ -52,7 +60,7 @@ data class AgentPanelOverviewState(
 internal fun AgentPanelOverviewContent(
     state: AgentPanelOverviewState,
     onEnabledChange: (Boolean) -> Unit,
-    onAutonomyChange: (Boolean) -> Unit
+    onAutonomyDomainChange: (AgentAutonomyDomain, Boolean) -> Unit
 ) {
     Text("Ton agent cloud", style = MaterialTheme.typography.titleLarge, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
     Text(state.status, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -64,22 +72,40 @@ internal fun AgentPanelOverviewContent(
             onCheckedChange = onEnabledChange
         )
     }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text("Autonomie bornée")
-            Text(
-                if (state.autonomyEnabled) "Certaines actions Axonys limitées peuvent être appliquées automatiquement, comme le découpage d’une tâche. Les actions Workspace restent soumises à confirmation."
-                else "Mode consultatif : les propositions attendent ton choix.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-        com.axonys.ai.ui.components.AxonysSwitch(
-            checked = state.autonomyEnabled,
-            enabled = state.signedIn,
-            onCheckedChange = onAutonomyChange
+    Text("Autonomie par domaine", style = MaterialTheme.typography.titleMedium)
+    // Pause globale : les contrôles d'autonomie sont grisés (audit v10) —
+    // le vert « actif » ne doit jamais coexister avec un agent en pause.
+    val autonomyUsable = state.signedIn && state.enabled
+    AgentPanelAutonomyControl(
+        label = "Tâches Axonys",
+        description = if (state.autonomyByDomain[AgentAutonomyDomain.TASKS.key] == "manual")
+            "Mode manuel : chaque action attend ta confirmation."
+        else "Peut préparer et créer des sous-tâches après un rappel. Annulable tant qu’elles sont intactes.",
+        enabled = state.autonomyByDomain[AgentAutonomyDomain.TASKS.key] == "bounded",
+        signedIn = autonomyUsable,
+        onChange = { onAutonomyDomainChange(AgentAutonomyDomain.TASKS, it) }
+    )
+    AgentPanelAutonomyControl(
+        label = "Plan du jour",
+        description = if (state.autonomyByDomain[AgentAutonomyDomain.DAY_PLANNING.key] == "manual")
+            "Mode manuel : chaque action attend ta confirmation."
+        else "Peut décaler l’échéance interne d’une tâche. La modification reste annulable.",
+        enabled = state.autonomyByDomain[AgentAutonomyDomain.DAY_PLANNING.key] == "bounded",
+        signedIn = autonomyUsable,
+        onChange = { onAutonomyDomainChange(AgentAutonomyDomain.DAY_PLANNING, it) }
+    )
+    if (state.signedIn && !state.enabled) {
+        Text(
+            "Agent en pause : ces choix sont sans effet tant qu’il n’est pas réactivé.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
+    Text("Autres domaines · consultatifs", style = MaterialTheme.typography.titleSmall)
+    Text("Agenda · consultatif — suggestions sans modifier l’agenda.", style = MaterialTheme.typography.bodySmall)
+    Text("Workspace · consultatif — aucune mutation externe automatique.", style = MaterialTheme.typography.bodySmall)
+    Text("Web · consultatif — lecture et synthèse uniquement.", style = MaterialTheme.typography.bodySmall)
+    Text("Routines · consultatif — chaque exécution reste une proposition.", style = MaterialTheme.typography.bodySmall)
     if (state.pending) {
         Text(
             "Changement en attente : le serveur ne l’applique qu’après synchronisation.",
@@ -98,13 +124,518 @@ internal fun AgentPanelOverviewContent(
 }
 
 @Composable
+private fun AgentPanelAutonomyControl(
+    label: String,
+    description: String,
+    enabled: Boolean,
+    signedIn: Boolean,
+    onChange: (Boolean) -> Unit
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(label)
+            Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        com.axonys.ai.ui.components.AxonysSwitch(
+            checked = enabled,
+            enabled = signedIn,
+            onCheckedChange = onChange
+        )
+    }
+}
+
+@Composable
 internal fun AgentPanelDisclosure(
     label: String,
     expanded: Boolean,
+    summary: String? = null,
     onToggle: () -> Unit
 ) {
-    TextButton(onClick = onToggle) {
-        Text(if (expanded) "Masquer $label" else label)
+    // Cible pleine largeur de 48 dp avec chevron visible : un simple libellé
+    // cliquable, sans indicateur d'expansion, donnait l'impression d'un
+    // bouton mort (retour utilisateur, centre de contrôle). Repliée, la
+    // section affiche son résumé d'état (audit UI v14) au lieu d'un titre sec.
+    TextButton(
+        onClick = onToggle,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(if (expanded) "Masquer $label" else label)
+            if (!expanded && !summary.isNullOrBlank()) {
+                Text(
+                    summary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2
+                )
+            }
+        }
+        Icon(
+            imageVector = if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+            contentDescription = if (expanded) "Masquer la section" else "Afficher la section"
+        )
+    }
+}
+
+fun agentAttentionDomainLabel(domain: String): String = when (domain) {
+    "task_due" -> "Échéances"
+    "morning_briefing" -> "Briefing du matin"
+    "calendar_prep", "calendar_agenda_prep" -> "Agenda"
+    "email_follow_up" -> "Suivis e-mail"
+    "commitment_follow_up" -> "Promesses"
+    "web_digest", "web_watch" -> "Veilles web"
+    "day_replan" -> "Plan du jour"
+    "skill_preview" -> "Routines"
+    "workspace_draft" -> "Brouillons"
+    "event_suggestion" -> "Suggestions"
+    "notification" -> "Notifications"
+    else -> "Autre"
+}
+
+fun agentJournalKindLabel(kind: String): String = when (kind) {
+    "proposal" -> "Proposition"
+    "job" -> "Travail"
+    "notification" -> "Notification"
+    "attention" -> "Attention"
+    "feedback" -> "Retour"
+    "run_event" -> "Sous-agent"
+    else -> "Activité"
+}
+
+fun agentJournalStatusLabel(status: String): String = when (status) {
+    "awaiting_confirmation" -> "en attente"
+    "accepted" -> "acceptée"
+    "completed", "completed_verified" -> "terminé"
+    "failed", "dead" -> "en échec"
+    "running" -> "en cours"
+    "cancelled" -> "annulé"
+    "resolved" -> "résolu"
+    "observed" -> "observé"
+    "refused" -> "refusé"
+    "recorded" -> "enregistré"
+    else -> status
+}
+
+/** Centre de contrôle : attention mesurée, mémoire récente et santé des connecteurs. */
+@Composable
+internal fun AgentPanelAttentionMemoryContent(
+    attentionState: AgentAttentionLoadState,
+    facts: List<SituationFactItem>,
+    googleConnected: Boolean,
+    mcpServers: List<McpServerItem>,
+    journalEntries: List<AgentJournalItem> = emptyList(),
+    onRetry: () -> Unit = {}
+) {
+    Text("Attention mesurée", style = MaterialTheme.typography.titleMedium)
+    when (attentionState) {
+        AgentAttentionLoadState.NotLoaded ->
+            Text(
+                "Les mesures d’attention ne sont pas encore chargées.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        AgentAttentionLoadState.Loading ->
+            Text("Chargement des mesures d’attention…", style = MaterialTheme.typography.bodySmall)
+        AgentAttentionLoadState.Unavailable -> {
+            Text(
+                "Mesure d’attention indisponible. Vérifie la connexion et l’état du service.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            TextButton(onClick = onRetry, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Réessayer")
+            }
+        }
+        is AgentAttentionLoadState.Available -> {
+            val attention = attentionState.summary
+            if (attention.entries == 0) {
+                Text(
+                    "Aucun événement mesuré sur les ${attention.period_days} derniers jours.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                Text(
+                    "${attention.entries} événement(s) mesuré(s) sur ${attention.period_days} jours · coût ${attention.attention_cost}",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Text(
+                    "Aujourd’hui : ${attention.daily_units} unité(s) consommée(s) · score moyen ${(attention.average_score * 100).toInt()} %",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                attention.domains.entries
+                    .sortedByDescending { it.value.cost }
+                    .take(3)
+                    .forEach { (domain, count) ->
+                        Text(
+                            "${agentAttentionDomainLabel(domain)} : ${count.count} · coût ${count.cost}",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+            }
+            attention.feedback.entries
+                .sortedByDescending { it.value }
+                .take(3)
+                .forEach { (label, count) ->
+                    Text(
+                        "${agentFeedbackCounterLabel(label)} : $count",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            // Mesure shadow (phase 6) : projection du garde-fou sur les
+            // propositions déjà observées ; le garde-fou reste éteint
+            // par défaut (décisions enregistrées inchangées).
+            val shadow = attention.shadow
+            if (shadow != null && shadow.observed_proposals > 0) {
+                Text(
+                    "Mesure shadow : ${shadow.observed_proposals} proposition(s) observée(s) · " +
+                        "${shadow.would_avoid_below_live_threshold} évitée(s) sous le seuil live " +
+                        "(seuil ${(shadow.min_score * 100).toInt()} %) · " +
+                        "${shadow.guardrail_refused} refusé(s) · " +
+                        "${shadow.source_silences} silence(s) de source",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+    if (journalEntries.isNotEmpty()) {
+        Text("Journal récent", style = MaterialTheme.typography.titleMedium)
+        journalEntries.take(5).forEach { entry ->
+            Text(
+                "${agentJournalKindLabel(entry.kind)} · ${agentJournalStatusLabel(entry.status)}" +
+                    (entry.at?.let { " · ${TaskDeadlineCodec.display(it)}" } ?: ""),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2
+            )
+        }
+    }
+    Text("Mémoire récente", style = MaterialTheme.typography.titleMedium)
+    if (facts.isEmpty()) {
+        Text(
+            "Aucun souvenir récent à afficher.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    } else {
+        facts.take(3).forEach { fact ->
+            Text(fact.title, style = MaterialTheme.typography.titleSmall, maxLines = 2)
+            val origin = when {
+                fact.source == "user_input" -> "Corrigé par toi"
+                fact.isConfirmed() -> "Confirmé par toi"
+                else -> "Observé par Axonys"
+            }
+            Text(
+                "$origin${fact.valid_until?.let { " · jusqu’au ${TaskDeadlineCodec.display(it)}" } ?: ""}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+    Text("Connecteurs", style = MaterialTheme.typography.titleMedium)
+    Text(
+        "Google Workspace : ${if (googleConnected) "connecté" else "non connecté"}",
+        style = MaterialTheme.typography.bodySmall
+    )
+    if (mcpServers.isEmpty()) {
+        Text(
+            "Aucun serveur MCP configuré.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    } else {
+        val active = mcpServers.count { it.status == "active" }
+        Text(
+            "Serveurs MCP : $active actif(s) sur ${mcpServers.size}",
+            style = MaterialTheme.typography.bodySmall
+        )
+    }
+}
+
+/** Effet concret d'un niveau d'autonomie, dit en langage humain (audit v10). */
+fun autonomyEffectSummary(level: Int): String = when (level) {
+    0 -> "Observer seulement : rien n’est proposé dans ce domaine."
+    1 -> "Préparer : des propositions à relire, rien n’est exécuté."
+    2 -> "Lecture autonome : l’agent lit et prépare dans ses limites."
+    3 -> "Réversible autonome : les sous-tâches réversibles peuvent partir."
+    4 -> "Envoi borné : préparation plafonnée — envoi toujours confirmé exactement."
+    else -> "Renforcé : chaîne bornée vérifiée — envoi toujours confirmé exactement."
+}
+
+/**
+ * Niveaux d'autonomie 0–5 par domaine, réglés depuis le centre de contrôle.
+ * 4 = envoi borné (plafond quotidien serveur), 5 = chaîne bornée avec
+ * vérification ; tout reste journalisé et révocable ici. Rappel du brief
+ * envoi sûr : aucun niveau n'envoie un e-mail seul — l'envoi exige toujours
+ * la confirmation exacte (destinataire, objet et corps dictés).
+ */
+@Composable
+internal fun AgentPanelAutonomyContent(
+    levels: Map<String, Int>,
+    signedIn: Boolean,
+    onLevelChange: (String, Int) -> Unit,
+    report: AutonomyReportResponse? = null
+) {
+    Text("Autonomie par domaine", style = MaterialTheme.typography.titleMedium)
+    Text(
+        "0 Observer · 1 Préparer · 2 Lecture autonome · 3 Réversible autonome · " +
+            "4 Envoi borné · 5 Renforcé. Les niveaux restent plafonnés et " +
+            "journalisés côté serveur ; un e-mail n’est envoyé que sur ta " +
+            "confirmation exacte (destinataire, objet et corps dictés), " +
+            "jamais automatiquement, quel que soit le niveau.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    var advancedDomains by remember { mutableStateOf<Set<String>>(emptySet()) }
+    AgentAutonomyLevelDomain.entries.forEach { domain ->
+        Text(domain.label, style = MaterialTheme.typography.labelLarge)
+        // Choix à effet en langage clair (audit v10) : trois options parlantes
+        // couvrent l'usage courant ; les niveaux 0-5 restent en avancé.
+        val currentLevel = levels[domain.key] ?: 1
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            listOf(
+                0 to "Observer seulement",
+                1 to "Préparer et proposer",
+                3 to "Agir avec limites",
+            ).forEach { (level, label) ->
+                FilterChip(
+                    selected = currentLevel == level,
+                    enabled = signedIn,
+                    onClick = { onLevelChange(domain.key, level) },
+                    label = {
+                        Text(
+                            label,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    modifier = Modifier.weight(1f).height(48.dp)
+                )
+            }
+        }
+        val advancedOpen = domain.key in advancedDomains || currentLevel in setOf(2, 4, 5)
+        TextButton(
+            onClick = {
+                advancedDomains = if (domain.key in advancedDomains) {
+                    advancedDomains - domain.key
+                } else {
+                    advancedDomains + domain.key
+                }
+            },
+            modifier = Modifier.heightIn(min = 48.dp)
+        ) {
+            Text(if (advancedOpen) "Masquer les niveaux avancés" else "Niveaux avancés (0 à 5)")
+        }
+        if (advancedOpen) {
+        // Grille 2 colonnes à largeurs égales : aucun bouton ne déborde sur
+        // le bord ni ne se replie en hauteur quand la police est grande.
+        (0..5).toList().chunked(2).forEach { rowLevels ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                rowLevels.forEach { level ->
+                    FilterChip(
+                        selected = (levels[domain.key] ?: 1) == level,
+                        enabled = signedIn,
+                        onClick = { onLevelChange(domain.key, level) },
+                        label = {
+                            Text(
+                                autonomyLevelLabel(level),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        modifier = Modifier.weight(1f).height(48.dp)
+                    )
+                }
+            }
+        }
+        }
+        // Effet concret du niveau courant, en langage humain (audit v10).
+        Text(
+            autonomyEffectSummary(levels[domain.key] ?: 1),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+    report?.let { summary ->
+        val actions30d = summary.proposal_actions_30d.values.sum()
+        Text(
+            "Actions autonomes (30 jours) : $actions30d · Envois aujourd’hui : ${summary.sends_today}",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+/** Réglage Soul : choix fermés + instructions libres bornées, séparés de la
+ *  mémoire et des autorisations (le texte libre ne lève aucun garde-fou). */
+@Composable
+internal fun AgentPanelSoulContent(
+    soul: SoulProfileItem,
+    signedIn: Boolean,
+    conflicts: List<String> = emptyList(),
+    onChange: (SoulProfileItem) -> Unit
+) {
+    Text("Personnalité (Soul)", style = MaterialTheme.typography.titleMedium)
+    Text(
+        "Un réglage court et stable, séparé de ta mémoire et de tes autorisations.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    Text("Ton", style = MaterialTheme.typography.labelLarge)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        listOf("sobre" to "Sobre", "chaleureux" to "Chaleureux", "complice" to "Complice")
+            .forEach { (value, label) ->
+                FilterChip(
+                    selected = soul.tone == value,
+                    enabled = signedIn,
+                    onClick = { onChange(soul.copy(tone = value)) },
+                    label = { Text(label) },
+                    modifier = Modifier.weight(1f).height(48.dp)
+                )
+            }
+    }
+    Text("Longueur", style = MaterialTheme.typography.labelLarge)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        listOf("courte" to "Courte", "equilibree" to "Équilibrée", "detaillee" to "Détaillée")
+            .forEach { (value, label) ->
+                FilterChip(
+                    selected = soul.verbosity == value,
+                    enabled = signedIn,
+                    onClick = { onChange(soul.copy(verbosity = value)) },
+                    label = { Text(label) },
+                    modifier = Modifier.weight(1f).height(48.dp)
+                )
+            }
+    }
+    Text("Proactivité", style = MaterialTheme.typography.labelLarge)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        listOf("discrete" to "Discrète", "equilibree" to "Équilibrée", "presente" to "Présente")
+            .forEach { (value, label) ->
+                FilterChip(
+                    selected = soul.proactivity == value,
+                    enabled = signedIn,
+                    onClick = { onChange(soul.copy(proactivity = value)) },
+                    label = { Text(label) },
+                    modifier = Modifier.weight(1f).height(48.dp)
+                )
+            }
+    }
+    Text("Quand tu corriges l'agent", style = MaterialTheme.typography.labelLarge)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        listOf("directe" to "Directe", "expliquee" to "Expliquée")
+            .forEach { (value, label) ->
+                FilterChip(
+                    selected = soul.correction == value,
+                    enabled = signedIn,
+                    onClick = { onChange(soul.copy(correction = value)) },
+                    label = { Text(label) },
+                    modifier = Modifier.weight(1f).height(48.dp)
+                )
+            }
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            "Rester silencieux en cas de doute",
+            modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.bodySmall
+        )
+        com.axonys.ai.ui.components.AxonysSwitch(
+            checked = soul.prefer_silence_when_uncertain,
+            enabled = signedIn,
+            onCheckedChange = { onChange(soul.copy(prefer_silence_when_uncertain = it)) }
+        )
+    }
+    AgentPanelFreeInstructionsSection(soul, signedIn, conflicts, onChange)
+}
+
+/** Instructions libres bornées de la Soul : brouillon local, enregistrement
+ *  explicite en un geste. Les conflits avec les choix fermés sont signalés
+ *  ici, jamais tranchés en silence. */
+@Composable
+internal fun AgentPanelFreeInstructionsSection(
+    soul: SoulProfileItem,
+    signedIn: Boolean,
+    conflicts: List<String>,
+    onChange: (SoulProfileItem) -> Unit
+) {
+    // Avancé explicite (S2) : le champ brut n'est plus une surface principale —
+    // la conversation propose la même consigne en carte confirmable (S1).
+    var freeExpanded by rememberSaveable { mutableStateOf(false) }
+    AgentPanelDisclosure(
+        label = "Instructions brutes",
+        expanded = freeExpanded,
+        summary = "Avancé — ou dis ta personnalité en conversation",
+        onToggle = { freeExpanded = !freeExpanded }
+    )
+    if (freeExpanded) {
+    Text(
+        "Court (500 caractères max), visible ici, jamais au-dessus des " +
+            "garde-fous : ne peut pas autoriser d'envoi, lever un silence " +
+            "ni élargir l'autonomie.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    var freeDraft by remember(soul.free_instructions) {
+        mutableStateOf(soul.free_instructions)
+    }
+    OutlinedTextField(
+        value = freeDraft,
+        onValueChange = { freeDraft = it.take(500) },
+        enabled = signedIn,
+        label = { Text("Ex. humour sec, jamais de listes sauf demande") },
+        minLines = 2,
+        maxLines = 4,
+        modifier = Modifier.fillMaxWidth()
+    )
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            "${freeDraft.length}/500" +
+                soul.free_instructions_updated_at.takeIf { it.isNotBlank() }
+                    ?.let { " · mises à jour le ${TaskDeadlineCodec.display(it)}" }.orEmpty(),
+            modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        TextButton(
+            onClick = {
+                onChange(soul.copy(free_instructions = freeDraft.trim()))
+            },
+            enabled = signedIn && freeDraft.trim() != soul.free_instructions,
+            modifier = Modifier.heightIn(min = 48.dp)
+        ) { Text("Enregistrer les instructions") }
+    }
+    if (conflicts.isNotEmpty()) {
+        val conflictLabels = mapOf(
+            "tone_sobre_vs_humour" to
+                "Ton sobre réglé ci-dessus, mais tes instructions demandent de l'humour.",
+            "tone_vs_no_humour" to
+                "Ton réglé avec humour possible, mais tes instructions demandent du sérieux sans humour.",
+            "verbosity_courte_vs_detail" to
+                "Longueur courte réglée, mais tes instructions demandent du détail.",
+            "verbosity_detaillee_vs_short" to
+                "Longueur détaillée réglée, mais tes instructions demandent du court.",
+            "silence_vs_signal_all" to
+                "Silence en cas de doute réglé, mais tes instructions demandent de tout signaler."
+        )
+        conflicts.forEach { code ->
+            Text(
+                "⚠ " + (conflictLabels[code]
+                    ?: "Tes instructions contredisent un réglage ci-dessus : " +
+                        "ajuste l'un des deux pour trancher."),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error
+            )
+        }
+    }
     }
 }
 
@@ -115,20 +646,52 @@ fun AgentControlPanel(viewModel: MainViewModel) {
     // l'accès aux données ; l'effacement reste disponible côté ViewModel/route
     // sur demande explicite (droit à l'effacement préservé, sans panneau dédié).
     var confirmFeedbackClear by remember { mutableStateOf(false) }
-    var showDeliveryOptions by remember { mutableStateOf(false) }
-    var showFeedbackDetails by remember { mutableStateOf(false) }
-    var showResponsibilities by remember { mutableStateOf(false) }
-    var showLocalAndActivity by remember { mutableStateOf(false) }
+    var confirmStopAll by remember { mutableStateOf(false) }
+    var selectedTab by rememberSaveable { mutableStateOf(0) }
+    // Lien profond : chaque ouverture ciblée du panneau (ex. Réglages →
+    // Identité) applique l'onglet demandé, même si un onglet était restauré.
+    LaunchedEffect(viewModel.agentPanelTabRequest) {
+        selectedTab = viewModel.agentPanelTab
+    }
+    // rememberSaveable : l'état d'expansion survit à la rotation et à la
+    // recréation du panneau (avant : remember simple, la section ouverte
+    // se refermait silencieusement, bouton perçu comme mort).
+    var showDeliveryOptions by rememberSaveable { mutableStateOf(false) }
+    var showFeedbackDetails by rememberSaveable { mutableStateOf(false) }
+    var showResponsibilities by rememberSaveable { mutableStateOf(false) }
+    var showAttentionMemory by rememberSaveable { mutableStateOf(false) }
+    var showSoul by rememberSaveable { mutableStateOf(false) }
+    var showScenarios by rememberSaveable { mutableStateOf(false) }
+    var showAutonomyLevels by rememberSaveable { mutableStateOf(false) }
+    var showLocalAndActivity by rememberSaveable { mutableStateOf(false) }
     var responsibilityTitle by remember { mutableStateOf("") }
     var responsibilityOutcome by remember { mutableStateOf("") }
     var budget by remember(viewModel.agentDailyLimit) { mutableStateOf(viewModel.agentDailyLimit.toFloat()) }
-    val signedIn = AgentSettingsOutbox.owner(context) != null
+    val signedInOwner = AgentSettingsOutbox.owner(context)
+    val signedIn = signedInOwner != null
     val localFallbackPermissions = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { permissions ->
         if (permissions.values.all { it }) viewModel.updateLocalFallbackEnabled(true)
     }
-    LaunchedEffect(Unit) { viewModel.syncCloudAgentSettings(); viewModel.refreshAgentActivity() }
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { }
+    fun requestNotifPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(
+                context, Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+    var notificationCaptureEnabled by remember(signedInOwner) {
+        mutableStateOf(
+            signedInOwner?.let { NotificationService.isCaptureEnabled(context, it) } ?: false
+        )
+    }
+    LaunchedEffect(signedInOwner) { viewModel.syncCloudAgentSettings(); viewModel.refreshAgentActivity() }
     LaunchedEffect(viewModel.responsibilityFormClearSignal) {
         if (viewModel.responsibilityFormClearSignal > 0) {
             responsibilityTitle = ""
@@ -149,8 +712,32 @@ fun AgentControlPanel(viewModel: MainViewModel) {
         danger = true
     )
 
+    if (confirmStopAll) com.axonys.ai.ui.components.AxonysDialog(
+        onDismiss = { confirmStopAll = false },
+        title = "Tout arrêter ?",
+        message = "L’agent sera mis en pause, les compétences désactivées et les responsabilités actives annulées.",
+        confirmLabel = "Tout arrêter",
+        onConfirm = {
+            confirmStopAll = false
+            viewModel.stopAllAgentActions()
+        },
+        dismissLabel = "Garder actif",
+        danger = true
+    )
+
     com.axonys.ai.ui.components.AxonysCard(modifier = Modifier.padding(vertical = 12.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            // Onglets du centre de contrôle (plan ambitieux) : fini les sections
+            // repliées — chaque domaine a son écran, l'activité est un onglet dédié.
+            com.axonys.ai.ui.components.AxonysSegment(
+                options = listOf("Aperçu", "Activité", "Identité", "Autonomie", "Mémoire", "Réglages"),
+                selected = selectedTab,
+                onSelect = { selectedTab = it }
+            )
+            if (selectedTab == 1) {
+                AgentPanelActivityContent(viewModel)
+            }
+            if (selectedTab == 0) {
             AgentPanelOverviewContent(
                 state = AgentPanelOverviewState(
                     status = when {
@@ -164,14 +751,56 @@ fun AgentControlPanel(viewModel: MainViewModel) {
                 else -> "Agent en pause"
                     },
                     enabled = viewModel.cloudAgentEnabled,
-                    autonomyEnabled = viewModel.agentAutonomousMode,
+                    autonomyByDomain = viewModel.agentAutonomyByDomain,
                     signedIn = signedIn,
                     pending = viewModel.agentSettingsPending,
                     statusMessage = viewModel.agentStatusMessage
                 ),
                 onEnabledChange = viewModel::updateCloudAgentEnabled,
-                onAutonomyChange = viewModel::updateAgentAutonomousMode
+                onAutonomyDomainChange = viewModel::updateAgentAutonomyDomain
             )
+            val pendingDecisions = (viewModel.agentProposals.count {
+                it.status == "awaiting_confirmation"
+            } + viewModel.axonProposals.count {
+                it.status == "awaiting_confirmation"
+            })
+            val runningResponsibilities = viewModel.agentResponsibilities.count {
+                it.status in setOf("planning", "active", "waiting_for_user")
+            }
+            Text(
+                if (pendingDecisions > 0)
+                    "$pendingDecisions décision(s) en attente · $runningResponsibilities suivi(s) en cours"
+                else "$runningResponsibilities suivi(s) en cours · aucune décision en attente",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            viewModel.agentReadiness?.next_proactive_window_at?.let { nextAt ->
+                Text(
+                    "Prochaine fenêtre : ${TaskDeadlineCodec.display(nextAt)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = { viewModel.updateCloudAgentEnabled(false) },
+                    enabled = signedIn && viewModel.cloudAgentEnabled,
+                    modifier = Modifier.weight(1f)
+                ) { Text("Pause") }
+                OutlinedButton(
+                    onClick = { viewModel.updateCloudAgentEnabled(true) },
+                    enabled = signedIn && !viewModel.cloudAgentEnabled,
+                    modifier = Modifier.weight(1f)
+                ) { Text("Reprendre") }
+            }
+            Button(
+                onClick = { confirmStopAll = true },
+                enabled = signedIn && (viewModel.cloudAgentEnabled || viewModel.userSkills.isNotEmpty() || runningResponsibilities > 0),
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("Tout arrêter") }
             Text("Sources : tâches Axonys et agenda Google. Workspace reste en lecture seule; Axonys prépare des suggestions, sans modifier tes données.", style = MaterialTheme.typography.bodySmall)
             if (com.google.firebase.FirebaseApp.getApps(context).isEmpty()) Text("FCM non configuré sur cet appareil : l’activité reste consultable dans l’app.", style = MaterialTheme.typography.bodySmall)
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -216,10 +845,8 @@ fun AgentControlPanel(viewModel: MainViewModel) {
                     activeColor = MaterialTheme.colorScheme.primary
                 )
             }
-            AgentPanelDisclosure("Options de livraison", showDeliveryOptions) {
-                showDeliveryOptions = !showDeliveryOptions
             }
-            if (showDeliveryOptions) {
+            if (selectedTab == 5) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Horaires silencieux")
@@ -264,10 +891,7 @@ fun AgentControlPanel(viewModel: MainViewModel) {
                     context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
                 }) { Text("Vérifier les autorisations Android") }
             }
-            AgentPanelDisclosure("Retours et mesures", showFeedbackDetails) {
-                showFeedbackDetails = !showFeedbackDetails
-            }
-            if (showFeedbackDetails) {
+            if (selectedTab == 0) {
             Text("Tes retours", style = MaterialTheme.typography.titleMedium)
             Text("Retours mémorisés · ${viewModel.agentFeedbackSummary.period_days} jours",
                 style = MaterialTheme.typography.labelLarge)
@@ -318,6 +942,22 @@ fun AgentControlPanel(viewModel: MainViewModel) {
                         "$fallbacks briefing(s) de secours.",
                     style = MaterialTheme.typography.bodySmall
                 )
+                val onboardingCompleted =
+                    metrics.activation["onboarding_completed"] == true
+                val firstValue = metrics.activation["first_value"] == true
+                Text(
+                    "Activation · onboarding ${if (onboardingCompleted) "terminé" else "à terminer"} · " +
+                        "première valeur ${if (firstValue) "mesurée" else "pas encore mesurée"}",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                val fatigueScore = metrics.fatigue.values.sum()
+                Text(
+                    "Fatigue observée · $fatigueScore signal(s) négatif(s) sur ${metrics.period_days} jours",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (fatigueScore > 0)
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    else MaterialTheme.colorScheme.onSurface
+                )
                 // T6 : sandbox par outil (lecture web, navigateur) pour la semaine d'observation.
                 val byTool = (metrics.sandbox["by_tool"] as? Map<*, *>)
                     ?.entries
@@ -342,10 +982,7 @@ fun AgentControlPanel(viewModel: MainViewModel) {
                 )
             }
             }
-            AgentPanelDisclosure("Responsabilités confiées", showResponsibilities) {
-                showResponsibilities = !showResponsibilities
-            }
-            if (showResponsibilities) {
+            if (selectedTab == 3) {
             // Saisie manuelle repliée (usage expert) : le parcours principal est
             // la progression autonome, pas ce formulaire.
             var showManualResponsibility by remember { mutableStateOf(false) }
@@ -385,7 +1022,36 @@ fun AgentControlPanel(viewModel: MainViewModel) {
                 Text("Aucune responsabilité confiée.", style = MaterialTheme.typography.bodySmall)
             }
             viewModel.agentResponsibilities.take(10).forEach { responsibility ->
-                Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                // Gson peut laisser steps/events null si le serveur les omet :
+                // orEmpty() rend l'écran insensible à ce payload partiel
+                // (crash réel constaté : NPE sur events.take en ouvrant la section).
+                val steps = responsibility.steps.orEmpty()
+                val events = responsibility.events.orEmpty()
+                val taskPresence =
+                    com.axonys.ai.ui.components.avatarPresenceForResponsibilityStatus(
+                        responsibility.status
+                    )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    com.axonys.ai.ui.components.AxonysAvatar(
+                        identity = viewModel.identity,
+                        presence = taskPresence,
+                        size = 56.dp,
+                        bitmapBytes = com.axonys.ai.ui.components.avatarArtifactForPresence(
+                            viewModel.identity, taskPresence
+                        )?.let { artifactId -> viewModel.avatarBytesById[artifactId] }
+                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                    Text(
+                        viewModel.identity.displayName,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     Text(responsibility.title, style = MaterialTheme.typography.titleSmall)
                     Text(responsibility.expected_outcome, style = MaterialTheme.typography.bodySmall)
                     Text(
@@ -396,26 +1062,64 @@ fun AgentControlPanel(viewModel: MainViewModel) {
                             "waiting_for_user" -> "En attente de toi"
                             "completed" -> "Terminée"
                             "failed" -> "Préparation échouée; tu peux la relancer"
+                            "expired" -> "Expirée; tu peux la relancer"
                             "cancelled" -> "Annulée"
                             else -> "État inconnu"
                         },
                         style = MaterialTheme.typography.labelMedium
                     )
+                    val progress = if (steps.isEmpty()) {
+                        0
+                    } else {
+                        steps.count { it.completed } * 100 / steps.size
+                    }
+                    Text(
+                        "Carte de tâche · $progress % · itérations ${responsibility.iteration_count}/${responsibility.max_iterations}",
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                    val currentStep = steps.firstOrNull { !it.completed }
+                    currentStep?.let { step ->
+                        Text(
+                            "En cours : ${step.text}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    events.take(3).forEach { event ->
+                        Text(
+                            "${when (event.type) {
+                                "plan_ready" -> "Plan prêt"
+                                "paused" -> "Pause"
+                                "resumed" -> "Reprise"
+                                "cancelled" -> "Annulé"
+                                "waiting_for_user" -> "Décision requise"
+                                "completed" -> "Terminé"
+                                else -> "Activité"
+                            }} · ${event.summary}",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
                     // Plan = les étapes qu'Axonys suit seul, app fermée. Cocher =
                     // valider une étape (ou la rouvrir) ; Axonys prévient quand
                     // il attend une précision au lieu d'avancer.
-                    if (responsibility.steps.isNotEmpty()) {
-                        val doneCount = responsibility.steps.count { it.completed }
+                    if (steps.isNotEmpty()) {
+                        val doneCount = steps.count { it.completed }
                         Text(
-                            "Plan préparé par Axonys ($doneCount/${responsibility.steps.size}) :",
+                            "Plan préparé par Axonys ($doneCount/${steps.size}) :",
                             style = MaterialTheme.typography.labelMedium
                         )
                     }
-                    responsibility.steps.forEach { step ->
+                    steps.forEach { step ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(
                                 checked = step.completed,
-                                enabled = responsibility.status == "active" && viewModel.responsibilityPendingId != responsibility.id,
+                                // Le serveur accepte le cochage en pause/attente
+                                // (reprise explicite tracée) : l'UI doit suivre,
+                                // sinon le bouton semble mort dans ces états.
+                                // Verrou global == null : le ViewModel ignore
+                                // tout tap pendant une autre mutation.
+                                enabled = responsibility.status in setOf("active", "paused", "waiting_for_user") &&
+                                    viewModel.responsibilityPendingId == null,
                                 onCheckedChange = { completed ->
                                     viewModel.updateResponsibilityStep(responsibility.id, step.id, completed)
                                 }
@@ -432,32 +1136,187 @@ fun AgentControlPanel(viewModel: MainViewModel) {
                         }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        // Verrou global (== null) : pendant une mutation, tous
+                        // les boutons sont désactivés plutôt que d'ignorer le
+                        // tap en silence quand une autre responsabilité est
+                        // en cours (perçu comme un bouton mort).
                         if (responsibility.status in setOf("planning", "active", "waiting_for_user")) {
                             TextButton(
                                 onClick = { viewModel.transitionResponsibility(responsibility.id, "pause") },
-                                enabled = viewModel.responsibilityPendingId != responsibility.id
+                                enabled = viewModel.responsibilityPendingId == null,
+                                modifier = Modifier.heightIn(min = 48.dp)
                             ) { Text("Pause") }
                         }
-                        if (responsibility.status in setOf("paused", "failed")) {
+                        if (responsibility.status in setOf("paused", "failed", "expired")) {
                             TextButton(
                                 onClick = { viewModel.transitionResponsibility(responsibility.id, "resume") },
-                                enabled = viewModel.cloudAgentEnabled && viewModel.responsibilityPendingId != responsibility.id
-                            ) { Text(if (responsibility.status == "failed") "Relancer" else "Reprendre") }
+                                enabled = viewModel.cloudAgentEnabled && viewModel.responsibilityPendingId == null,
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Text(
+                                    if (responsibility.status in setOf("failed", "expired")) "Relancer"
+                                    else "Reprendre"
+                                )
+                            }
                         }
                         if (responsibility.status !in setOf("completed", "cancelled")) {
                             TextButton(
                                 onClick = { viewModel.transitionResponsibility(responsibility.id, "cancel") },
-                                enabled = viewModel.responsibilityPendingId != responsibility.id
+                                enabled = viewModel.responsibilityPendingId == null,
+                                modifier = Modifier.heightIn(min = 48.dp)
                             ) { Text("Annuler") }
                         }
+                    }
                     }
                 }
             }
             }
-            AgentPanelDisclosure("Mode local et activité récente", showLocalAndActivity) {
-                showLocalAndActivity = !showLocalAndActivity
+            if (selectedTab == 4) {
+                AgentPanelAttentionMemoryContent(
+                    attentionState = viewModel.agentAttentionState,
+                    facts = viewModel.situationFacts,
+                    googleConnected = viewModel.googleConnected,
+                    mcpServers = viewModel.mcpServers,
+                    journalEntries = viewModel.agentJournal,
+                    onRetry = { viewModel.refreshAgentActivity(force = true) }
+                )
             }
-            if (showLocalAndActivity) {
+            if (selectedTab == 2) {
+                AgentPanelIdentityContent(viewModel)
+
+                AgentPanelSoulContent(
+                    soul = viewModel.agentSoul,
+                    signedIn = signedIn,
+                    conflicts = viewModel.agentSoulInstructionConflicts,
+                    onChange = viewModel::updateAgentSoul
+                )
+            }
+            if (selectedTab == 3) {
+                // Pause globale : niveaux grisés aussi ici (audit v10).
+                AgentPanelAutonomyContent(
+                    levels = viewModel.agentAutonomyLevels,
+                    signedIn = signedIn && viewModel.cloudAgentEnabled,
+                    onLevelChange = viewModel::updateAgentAutonomyLevel,
+                    report = viewModel.agentAutonomyReport
+                )
+            }
+            if (selectedTab == 5) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Morning Briefing")
+                        Text(
+                            "Axonys résume ta journée chaque matin.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    com.axonys.ai.ui.components.AxonysSwitch(
+                        checked = viewModel.isBriefingEnabled,
+                        enabled = signedIn,
+                        onCheckedChange = { enabled ->
+                            viewModel.updateBriefingEnabled(enabled)
+                            if (enabled) requestNotifPermissionIfNeeded()
+                        }
+                    )
+                }
+                TextButton(onClick = {
+                    TimePickerDialog(context, { _, hour, minute ->
+                        viewModel.updateBriefingTime(hour, minute)
+                    }, viewModel.briefingHour, viewModel.briefingMinute, true).show()
+                }) {
+                    Text(
+                        "Heure du briefing : %02d:%02d".format(
+                            viewModel.briefingHour, viewModel.briefingMinute
+                        )
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Rappels des échéances cloud")
+                        Text(
+                            "Notifications avant l’échéance de tes tâches.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    com.axonys.ai.ui.components.AxonysSwitch(
+                        checked = viewModel.taskRemindersEnabled,
+                        enabled = signedIn,
+                        onCheckedChange = { enabled ->
+                            viewModel.updateCloudScenario("task_due", enabled)
+                            if (enabled) requestNotifPermissionIfNeeded()
+                        }
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Préparation de l’agenda Google")
+                        Text(
+                            if (viewModel.googleConnected) "Résumé avant chaque rendez-vous."
+                            else "Nécessite Workspace cloud connecté.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    com.axonys.ai.ui.components.AxonysSwitch(
+                        checked = viewModel.calendarPreparationEnabled,
+                        enabled = signedIn && viewModel.googleConnected,
+                        onCheckedChange = { enabled ->
+                            viewModel.updateCloudScenario("calendar_prep", enabled)
+                            if (enabled) requestNotifPermissionIfNeeded()
+                        }
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Anticipation en arrière-plan")
+                        Text(
+                            "Moteur, capteurs et GPS continuent hors premier plan (plus de batterie).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    com.axonys.ai.ui.components.AxonysSwitch(
+                        checked = viewModel.anticipationBackgroundEnabled,
+                        enabled = signedIn,
+                        onCheckedChange = viewModel::updateAnticipationBackgroundEnabled
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Lire les notifications du téléphone")
+                        Text(
+                            if (signedInOwner == null) {
+                                "Connecte un compte Google pour activer la capture."
+                            } else {
+                                "Capture chiffrée sur l’appareil, jusqu’à 50 notifications."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    com.axonys.ai.ui.components.AxonysSwitch(
+                        checked = notificationCaptureEnabled,
+                        enabled = signedInOwner != null,
+                        onCheckedChange = { enabled ->
+                            signedInOwner?.let { owner ->
+                                NotificationService.setCaptureEnabled(context, owner, enabled)
+                                notificationCaptureEnabled = enabled
+                            }
+                        }
+                    )
+                }
+                OutlinedButton(
+                    onClick = {
+                        context.startActivity(
+                            Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                        )
+                    },
+                    enabled = signedIn,
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Configurer l’accès Android") }
+            }
+            if (selectedTab == 5) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Réflexes locaux hors ligne", modifier = Modifier.weight(1f))
                 Switch(checked = viewModel.localFallbackEnabled, onCheckedChange = { enabled ->

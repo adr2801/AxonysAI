@@ -31,6 +31,24 @@ class AgentSettingsSyncWorker(context: Context, parameters: WorkerParameters) : 
             val token = AuthManager.getFreshIdentityToken(applicationContext)
                 ?: return if (runAttemptCount < 6) Result.retry() else Result.failure()
             if (!AgentSettingsOutbox.flush(applicationContext, owner, token)) return Result.failure()
+            // File d'identité hors ligne du compte (cache lié au compte) :
+            // poussée idempotente, retirée seulement si inchangée depuis.
+            val identityPrefs = PrefsManager.getEncryptedPrefs(applicationContext)
+            val pendingKey = identityPendingKey(owner)
+            val pendingRaw = pendingKey?.let { identityPrefs.getString(it, null) }
+            if (pendingKey != null && pendingRaw != null) {
+                val parsed = runCatching {
+                    com.google.gson.Gson().fromJson(pendingRaw, IdentityProfileItem::class.java)
+                }.getOrNull()
+                if (parsed == null) {
+                    identityPrefs.edit().remove(pendingKey).apply()
+                } else {
+                    AxonysRepository().updateIdentity(token, parsed.toUpdateRequest())
+                    if (identityPrefs.getString(pendingKey, null) == pendingRaw) {
+                        identityPrefs.edit().remove(pendingKey).apply()
+                    }
+                }
+            }
             if (com.google.firebase.FirebaseApp.getApps(applicationContext).isNotEmpty()) {
                 val pushEnabled = PrefsManager.getEncryptedPrefs(applicationContext).getBoolean("agent_push_enabled_$owner", true)
                 val synchronized = if (pushEnabled) AgentPushRegistrar.registerCurrentToken(applicationContext)

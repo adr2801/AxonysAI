@@ -43,8 +43,11 @@ import androidx.compose.ui.unit.sp
 import com.google.android.gms.auth.api.signin.GoogleSignInAccount
 import kotlinx.coroutines.launch
 import com.axonys.ai.ui.components.AxonysDialog
-import com.axonys.ai.ui.components.AxonysMenuButton
-import com.axonys.ai.ui.components.IdeasScreen
+import com.axonys.ai.ui.components.AxonysBottomNavigation
+import com.axonys.ai.ui.components.AgentPresence
+
+/** Pages du pager principal ; tout le reste (Idées/Rêves inclus) est en overlay. */
+internal const val MAIN_PAGE_COUNT = 5
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -57,7 +60,6 @@ fun MainScreen(
     googleAccount: GoogleSignInAccount?,
     isWorkspaceCloudConnected: Boolean = false,
     currentUserId: String,
-    onThemeChange: (ThemeMode) -> Unit,
     onBriefingToggle: (Boolean) -> Unit,
     onTasksChange: (List<TaskItem>) -> Unit,
     onTaskComplete: (TaskItem) -> Unit = {},
@@ -86,23 +88,39 @@ fun MainScreen(
     onDownloadModel: () -> Unit = {},
     onDeleteLocalModels: () -> Unit = {},
     onPickImage: ((Uri) -> Unit) -> Unit,
+    onTakePhoto: ((Uri) -> Unit) -> Unit = {},
+    onPickDocument: () -> Unit = {},
     currentFeatures: FloatArray,
     // Page d'ouverture : 0 = Bonjour (accueil), 1 = Discussion (tap notification).
     startPage: Int = 0
 ) {
     val scope = rememberCoroutineScope()
-    // Pages : 0 Bonjour (accueil) · 1 Discussion · 2 Priorités · 3 Réglages · 4 Idées.
-    // Connecteurs est accessible depuis le tiroir (overlay), pas du pager.
-    val pagerState = rememberPagerState(initialPage = startPage.coerceIn(0, 4), pageCount = { 5 })
+    // Pages du pager principal : 0 Aujourd'hui (Dashboard) · 1 Discussion ·
+    // 2 Priorités · 3 Décisions · 4 Réglages. Réglages RESTE en accès direct
+    // (correction Antoine 17/12 : l'absorption dans le centre par tap avatar
+    // était une proposition non demandée, retirée) ; le centre de contrôle
+    // reste distinct, ouvert par l'avatar du chat. Idées/Rêves, Suivis,
+    // Connecteurs et Mémoire vivent en overlay unique.
+    val pagerState = rememberPagerState(
+        initialPage = startPage.coerceIn(0, MAIN_PAGE_COUNT - 1),
+        pageCount = { MAIN_PAGE_COUNT }
+    )
     val context = LocalContext.current
+
+    // État sélectionné pour la barre de navigation basse (synchro bi-directionnelle
+    // avec le pager : clic barre -> pager, swipe pager -> barre).
+    var selectedDestination by remember { mutableStateOf(startPage.coerceIn(0, MAIN_PAGE_COUNT - 1)) }
+    LaunchedEffect(pagerState.currentPage) {
+        selectedDestination = pagerState.currentPage
+    }
 
     // Navigation temporelle : le retour suit l'historique réel des écrans
     // visités (comme un navigateur), au lieu de quitter l'app. Sur l'accueil,
     // double appui rapproché pour quitter (jamais de sortie accidentelle).
     val navJournal = remember { mutableStateListOf(startPage) }
-    LaunchedEffect(pagerState.currentPage) {
-        if (navJournal.lastOrNull() != pagerState.currentPage) {
-            navJournal.add(pagerState.currentPage)
+    LaunchedEffect(selectedDestination) {
+        if (navJournal.lastOrNull() != selectedDestination) {
+            navJournal.add(selectedDestination)
             if (navJournal.size > 20) navJournal.removeAt(0)
         }
     }
@@ -111,7 +129,52 @@ fun MainScreen(
     LaunchedEffect(viewModel.requestChatOpen) {
         if (viewModel.requestChatOpen > 0) {
             pagerState.animateScrollToPage(1)
+            selectedDestination = 1
         }
+    }
+    LaunchedEffect(viewModel.requestDecisionsOpen) {
+        if (viewModel.requestDecisionsOpen > 0) {
+            // Décisions est la page 3 (l'ancien 4 visait hors pager).
+            pagerState.animateScrollToPage(3)
+            selectedDestination = 3
+        }
+    }
+    // Réglages (page 4) : rafraîchir à l'ouverture le statut admin/MCP et
+    // les prix Play, sans appel à chaque recomposition.
+    LaunchedEffect(pagerState.currentPage) {
+        if (pagerState.currentPage == 4) {
+            viewModel.refreshAdminStatus()
+            viewModel.refreshProductPrices()
+        }
+    }
+    // Première connexion Google : proposer la fusion de l'historique local
+    // anonyme (diagnostic historique 14/12) — jamais automatique ni silencieuse.
+    LaunchedEffect(viewModel.googleAccount?.id) {
+        viewModel.checkHistoryMergeProposal()
+    }
+    viewModel.historyMergeProposalCount?.let { mergeCount ->
+        AlertDialog(
+            onDismissRequest = { viewModel.declineHistoryMerge() },
+            title = { Text("Fusionner ton historique local ?") },
+            text = {
+                Text(
+                    if (mergeCount > 0) {
+                        "$mergeCount message(s) ont été créés sans compte sur cet appareil. " +
+                            "Les ajouter à ton compte Google ? Aucun message ne sera supprimé."
+                    } else {
+                        "Des messages créés sans compte sur cet appareil sont encore " +
+                            "dans un ancien cache local. Les ajouter à ton compte Google ? " +
+                            "Aucun message ne sera supprimé."
+                    }
+                )
+            },
+            confirmButton = {
+                Button(onClick = { viewModel.mergeAnonymousHistory() }) { Text("Fusionner") }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.declineHistoryMerge() }) { Text("Plus tard") }
+            }
+        )
     }
     var lastBackPress by remember { mutableStateOf(0L) }
     // Icônes des barres système lisibles quel que soit le thème (bord à bord).
@@ -145,9 +208,7 @@ fun MainScreen(
                 (context as? Activity)?.finish()
             } else {
                 lastBackPress = now
-                Toast.makeText(
-                    context, "Appuie à nouveau pour quitter", Toast.LENGTH_SHORT
-                ).show()
+                viewModel.agentStatusMessage = "Appuie à nouveau pour quitter"
             }
         } else {
             scope.launch { pagerState.animateScrollToPage(target) }
@@ -190,244 +251,324 @@ fun MainScreen(
         )
     }
 
-    // Barre de navigation basse supprimée : le menu latéral global
-    // (AxonysScreen) porte les 4 destinations avec pastilles d'alerte.
-    // Le pager + le swipe sont conservés ; seul le chrome change.
-    Scaffold(
-        modifier = Modifier.fillMaxSize(),
-        containerColor = MaterialTheme.colorScheme.background
-    ) { contentPadding ->
-        // Fond figé (ex-mesh animé 60 s) : même dégradé, zéro recomposition
-        // par frame — les animations infinies plein écran empêchaient le
-        // repos GPU/CPU et pesaient sur la batterie, pour un décor.
-        val meshOffset = 500f
-
-        val baseColor = MaterialTheme.colorScheme.background
-        val primaryColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
-        val secondaryColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.08f)
-
-        Box(modifier = Modifier.fillMaxSize().background(baseColor)) {
-            // Mesh Gradient Background (Calculé via Canvas)
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val w = size.width
-                val h = size.height
-                
-                drawRect(
-                    brush = Brush.radialGradient(
-                        colors = listOf(primaryColor, Color.Transparent),
-                        center = Offset(
-                            (meshOffset % w),
-                            (meshOffset * 0.7f % h)
-                        ),
-                        radius = w * 1.5f
-                    )
+    // Barre de navigation basse restaurée (audit v9 : navigation invisible) :
+    // 4 destinations synchronisées avec le pager (selectedDestination suit
+    // déjà la page courante), pastille des propositions en attente sur Axonys.
+    // Le tiroir global reste disponible pour les overlays (Décisions, Suivis…).
+    val pendingProposalsCount = viewModel.agentProposals.count { it.status == "awaiting_confirmation" } +
+        viewModel.axonProposals.count { it.status == "awaiting_confirmation" }
+    // Fond figé pleine surface (ex-mesh animé 60 s) : même dégradé, zéro
+    // recomposition par frame. Placé derrière le Scaffold pour s'étendre
+    // aussi sous la barre de navigation flottante (sinon couture visible
+    // entre le dégradé du contenu et la bande plate autour de la barre).
+    val meshOffset = 500f
+    val baseColor = MaterialTheme.colorScheme.background
+    val primaryColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
+    val secondaryColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.08f)
+    Box(modifier = Modifier.fillMaxSize().background(baseColor)) {
+        // Mesh Gradient Background (Calculé via Canvas)
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            
+            drawRect(
+                brush = Brush.radialGradient(
+                    colors = listOf(primaryColor, Color.Transparent),
+                    center = Offset(
+                        (meshOffset % w),
+                        (meshOffset * 0.7f % h)
+                    ),
+                    radius = w * 1.5f
                 )
-                
-                drawRect(
-                    brush = Brush.radialGradient(
-                        colors = listOf(secondaryColor, Color.Transparent),
-                        center = Offset(
-                            w - (meshOffset * 0.5f % w),
-                            h - (meshOffset % h)
-                        ),
-                        radius = w * 1.2f
-                    )
+            )
+            
+            drawRect(
+                brush = Brush.radialGradient(
+                    colors = listOf(secondaryColor, Color.Transparent),
+                    center = Offset(
+                        w - (meshOffset * 0.5f % w),
+                        h - (meshOffset % h)
+                    ),
+                    radius = w * 1.2f
                 )
-            }
-
-            // Contenu Principal avec HorizontalPager (Navigation Spatiale).
-            HorizontalPager(
-                state = pagerState,
-                modifier = Modifier.fillMaxSize().padding(contentPadding),
-                // Une seule page composée à la fois : moins de travail GPU/CPU,
-                // historique et états conservés par le ViewModel de toute façon.
-                beyondViewportPageCount = 0,
-                flingBehavior = PagerDefaults.flingBehavior(
-                    state = pagerState,
-                    snapAnimationSpec = spring(stiffness = Spring.StiffnessLow)
-                )
-            ) { page ->
-                // Effet de parallaxe/zoom discret lors du swipe
-                val pageOffset = (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction
-                val scale = 1f - (Math.abs(pageOffset) * 0.15f)
-                val alpha = 1f - Math.abs(pageOffset)
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            scaleX = scale
-                            scaleY = scale
-                            this.alpha = alpha
-                        }
-                ) {
-                    when (page) {
-                        0 -> NeuralDashboardScreen(
-                            currentFeatures,
-                            viewModel,
-                            onNavigateToPage = { target ->
-                                scope.launch { pagerState.animateScrollToPage(target) }
-                            },
-                            onOpenBriefing = {
-                                viewModel.loadThreadHistory("briefing")
-                                scope.launch { pagerState.animateScrollToPage(1) }
-                            },
-                            onOpenCalendarEvent = { event ->
-                                val intent = Intent(Intent.ACTION_VIEW, CalendarContract.CONTENT_URI).apply {
-                                    putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, event.start)
-                                    putExtra(CalendarContract.EXTRA_EVENT_END_TIME, event.end)
-                                }
-                                runCatching { context.startActivity(intent) }.onFailure {
-                                    Toast.makeText(context, "Impossible d’ouvrir l’agenda.", Toast.LENGTH_SHORT).show()
-                                }
-                            }
-                        )
-                        1 -> AxonysScreen(
-                            viewModel, onPickImage,
-                            onNavigateToPage = { target ->
-                                scope.launch { pagerState.animateScrollToPage(target) }
-                            }
-                        )
-                        2 -> PrioritizerScreen(
-                            iaPrioriseur, prioritizedTasks, onTasksChange, onTaskComplete,
-                            onImpromptuBriefing, viewModel::updateTaskDeadline, viewModel::deleteTask,
-                            viewModel::updateTaskReminder, viewModel::updateTaskRepeat,
-                            focusedTaskId = viewModel.focusedTaskId,
-                            onFocusedTaskShown = viewModel::clearFocusedTask
-                        )
-                        3 -> SettingsScreen(
-                            agentPanel = { AgentControlPanel(viewModel) },
-                            accountUsage = viewModel.accountUsage,
-                            adsConfigured = BuildConfig.ADMOB_APP_ID.isNotBlank() || BuildConfig.ADMOB_REWARDED_ID.isNotBlank(),
-                            settingsAdsEnabled = (BuildConfig.ADMOB_REWARDED_ID.isNotBlank() || BuildConfig.ADMOB_SETTINGS_BANNER_ID.isNotBlank())
-                                && (AdsConsentManager.canRequestAds || BuildConfig.DEBUG),
-                            onRequestAdsConsent = {
-                                (context as? Activity)?.let(AdsConsentManager::request)
-                            },
-                            onPurchaseProduct = { productId ->
-                                (context as? Activity)?.let { BillingRuntime.manager?.launchProduct(it, productId) }
-                            },
-                            onRewardedBudgetAd = {
-                                (context as? Activity)?.let(viewModel::startRewardedBudgetAd)
-                            },
-                            rewardedAdInProgress = viewModel.rewardedAdInProgress,
-                            rewardedAdMessage = viewModel.rewardedAdMessage,
-                            budgetMessage = viewModel.budgetMessage,
-                            taskRemindersEnabled = viewModel.taskRemindersEnabled,
-                            calendarPreparationEnabled = viewModel.calendarPreparationEnabled,
-                            onCloudScenarioToggle = viewModel::updateCloudScenario,
-                            themeMode = themeMode,
-                            isBriefingEnabled = isBriefingEnabled,
-                            isIslandEnabled = isIslandEnabled,
-                            isModelInstalled = isModelInstalled,
-                            isDownloadingModel = isDownloadingModel,
-                            modelDownloadProgress = modelDownloadProgress,
-                            recommendedLocalModelName = recommendedLocalModelName,
-                            canDownloadLocalModel = canDownloadLocalModel,
-                            modelDownloadError = modelDownloadError,
-                            onDeleteLocalModels = onDeleteLocalModels,
-                            googleAccount = googleAccount,
-                            axonysUserId = googleAccount?.id,
-                            isWorkspaceCloudConnected = isWorkspaceCloudConnected,
-                            onThemeChange = onThemeChange,
-                            onBriefingToggle = onBriefingToggle,
-                            onIslandToggle = onIslandToggle,
-                            onDownloadModel = onDownloadModel,
-                            onGoogleSignIn = onGoogleSignIn,
-                            onGoogleSignOut = onGoogleSignOut,
-                            onWorkspaceConnect = onWorkspaceConnect,
-                            onWorkspaceDisconnect = onWorkspaceDisconnect,
-                            isWorkspaceDriveGranted = isWorkspaceDriveGranted,
-                            onWorkspaceDriveConnect = onWorkspaceDriveConnect,
-                            onWorkspaceDrivePurge = onWorkspaceDrivePurge,
-                            onRequestNotifPermission = onRequestNotifPermission,
-                            onRequestNotifAccess = onRequestNotifAccess,
-                            briefingHour = briefingHour,
-                            briefingMinute = briefingMinute,
-                            onBriefingTimeChange = onBriefingTimeChange,
-                            onExploreMemory = { viewModel.openOverlay(AxonysOverlay.MEMORY) },
-                            dataExportJson = viewModel.dataExportJson,
-                            dataExportPending = viewModel.dataExportPending,
-                            onExportData = viewModel::prepareDataExport,
-                            onExportConsumed = viewModel::consumeDataExport,
-                            onDeleteAllData = viewModel::startDataWipe,
-                            canWipeData = googleAccount != null || (currentUserId.isNotBlank() && currentUserId != "user_default"),
-                            wipeResult = viewModel.dataWipeResult,
-                            anticipationBackgroundEnabled = viewModel.anticipationBackgroundEnabled,
-                            onAnticipationBackgroundToggle = viewModel::updateAnticipationBackgroundEnabled,
-                            isAdmin = viewModel.isAdmin,
-                            mcpServers = viewModel.mcpServers,
-                            mcpDiscoveredTools = viewModel.mcpDiscoveredTools,
-                            mcpDiscovering = viewModel.mcpDiscovering,
-                            mcpAdminError = viewModel.mcpAdminError,
-                            mcpOAuthStarting = viewModel.mcpOAuthStarting,
-                            onMcpDiscover = viewModel::discoverMcpServer,
-                            onMcpRegister = viewModel::registerMcpServer,
-                            onMcpToggleStatus = viewModel::setMcpServerStatus,
-                            onMcpDelete = viewModel::deleteMcpServer,
-                            onMcpClearError = viewModel::clearMcpAdminError
-                        )
-                        4 -> IdeasScreen(
-                            viewModel = viewModel,
-                            onNavigateToPage = { target ->
-                                scope.launch { pagerState.animateScrollToPage(target) }
-                            }
-                        )
-                    }
-                }
-            }
-
-            // Indicateur de pages supprimé : la navigation passe par le menu
-            // latéral global (pastilles d'alerte incluses), le swipe est conservé.
-
-            // Refonte : hôte d'overlay unique (Suivis, Mémoire, Connecteurs)
-            // — un seul écran par-dessus la base, jamais d'empilement.
-            AxonysOverlayHost(
-                viewModel = viewModel,
-                currentUserId = currentUserId,
-                // Mêmes marges système que le pager : sans elles, l'overlay
-                // passait sous la barre de navigation et la fin de la liste
-                // (dernier bouton) restait inaccessible au défilement.
-                contentModifier = Modifier.padding(contentPadding),
-                onOpenPriorities = { taskId ->
-                    taskId?.let(viewModel::focusTask)
-                    scope.launch { pagerState.animateScrollToPage(2) }
-                },
-                onOpenChatProposal = { proposalId ->
-                    viewModel.focusProposalInMainChat(proposalId)
-                    viewModel.closeOverlay()
-                    scope.launch { pagerState.animateScrollToPage(1) }
-                },
-                onReconnect = onGoogleSignIn
             )
 
-            // Tiroir global : mêmes destinations et canaux depuis toutes les
-            // pages. Bouton flottant discret hors page discussion (qui a déjà
-            // le sien dans son en-tête).
-            if (viewModel.showSidebar) {
-                AxonysDrawerPanel(
-                    viewModel = viewModel,
-                    threadColor = viewModel.threadColor,
-                    onNavigateToPage = { target ->
-                        scope.launch { pagerState.animateScrollToPage(target) }
-                    },
-                    onClose = { viewModel.showSidebar = false }
+            // Fondu vertical vers le fond plat dans le bas de l'écran :
+            // la zone autour de la barre flottante devient uniforme
+            // (plus de différence de ton entre la bande et la page).
+            drawRect(
+                brush = Brush.verticalGradient(
+                    colors = listOf(Color.Transparent, baseColor),
+                    startY = h * 0.62f,
+                    endY = h
                 )
+            )
+        }
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            containerColor = androidx.compose.ui.graphics.Color.Transparent,
+            bottomBar = {
+                // Masquée quand un overlay (centre de contrôle, Décisions…) ou
+                // le tiroir est ouvert : sinon la barre transparaît sous ces
+                // écrans pleins (visible en capture appareil, tiroir ouvert).
+                if (viewModel.overlay == null && !viewModel.showSidebar) {
+                    AxonysBottomNavigation(
+                        // 5 destinations : les index 0..4 sont les pages du
+                        // pager (3 = Décisions, 4 = Réglages en accès direct,
+                        // restauré le 17/12 — le centre reste par tap avatar).
+                        selectedDestination = selectedDestination,
+                        onDestinationClick = { page ->
+                            scope.launch { pagerState.animateScrollToPage(page) }
+                        },
+                        pendingProposalsCount = pendingProposalsCount
+                    )
+                }
             }
-            // Pas de bouton menu par-dessus un overlay : il chevaucherait le
-            // titre de l'écran (Suivis, Décisions, Mémoire…) désormais calé
-            // sous la barre d'état.
-            if (pagerState.currentPage != 1 && !viewModel.showSidebar && viewModel.overlay == null) {
-                AxonysMenuButton(
-                    onClick = { viewModel.showSidebar = true },
-                    modifier = Modifier.align(Alignment.TopStart).statusBarsPadding()
-                        .padding(12.dp)
-                )
-            }
+        ) { contentPadding ->
+            Box(modifier = Modifier.fillMaxSize()) {
+                // Contenu Principal avec HorizontalPager (Navigation Spatiale).
+                HorizontalPager(
+                    state = pagerState,
+                    modifier = Modifier.fillMaxSize().padding(contentPadding),
+                    // Une seule page composée à la fois : moins de travail GPU/CPU,
+                    // historique et états conservés par le ViewModel de toute façon.
+                    beyondViewportPageCount = 0,
+                    flingBehavior = PagerDefaults.flingBehavior(
+                        state = pagerState,
+                        snapAnimationSpec = spring(stiffness = Spring.StiffnessLow)
+                    )
+                ) { page ->
+                    // Effet de parallaxe/zoom discret lors du swipe
+                    val pageOffset = (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction
+                    val scale = 1f - (Math.abs(pageOffset) * 0.15f)
+                    val alpha = 1f - Math.abs(pageOffset)
 
-            // --- DYNAMIC ISLAND (Axonys 2.0) ---
-            // Supprimé d'ici car le AxonysOverlayService s'en occupe déjà au niveau système.
-            // Cela évite d'avoir deux islandes l'une sur l'autre quand l'app est ouverte.
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                scaleX = scale
+                                scaleY = scale
+                                this.alpha = alpha
+                            }
+                    ) {
+                        when (page) {
+                            0 -> NeuralDashboardScreen(
+                                currentFeatures,
+                                viewModel,
+                                onNavigateToPage = { target ->
+                                    scope.launch { pagerState.animateScrollToPage(target) }
+                                },
+                                onOpenBriefing = {
+                                    viewModel.loadThreadHistory("briefing")
+                                    scope.launch { pagerState.animateScrollToPage(1) }
+                                },
+                                onOpenCalendarEvent = { event ->
+                                    val intent = Intent(Intent.ACTION_VIEW, CalendarContract.CONTENT_URI).apply {
+                                        putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, event.start)
+                                        putExtra(CalendarContract.EXTRA_EVENT_END_TIME, event.end)
+                                    }
+                                    runCatching { context.startActivity(intent) }.onFailure {
+                                        viewModel.agentStatusMessage = "Impossible d’ouvrir l’agenda."
+                                    }
+                                }
+                            )
+                            1 -> AxonysScreen(
+                                viewModel, onPickImage, onTakePhoto = onTakePhoto, onPickDocument = onPickDocument,
+                                onNavigateToPage = { target ->
+                                    scope.launch { pagerState.animateScrollToPage(target) }
+                                }
+                            )
+                            2 -> PrioritizerScreen(
+                                iaPrioriseur, prioritizedTasks, onTasksChange, onTaskComplete,
+                                onImpromptuBriefing, viewModel::updateTaskDeadline, viewModel::deleteTask,
+                                viewModel::updateTaskReminder, viewModel::updateTaskRepeat,
+                                focusedTaskId = viewModel.focusedTaskId,
+                                onFocusedTaskShown = viewModel::clearFocusedTask,
+                                onOpenMenu = { viewModel.showSidebar = true }
+                            )
+                            3 -> DecisionsScreen(
+                                viewModel = viewModel,
+                                onOpenPriorities = { taskId ->
+                                    taskId?.let(viewModel::focusTask)
+                                    scope.launch { pagerState.animateScrollToPage(2) }
+                                },
+                                onOpenChatProposal = { proposalId ->
+                                    viewModel.focusProposalInMainChat(proposalId)
+                                    scope.launch { pagerState.animateScrollToPage(1) }
+                                },
+                                onAnalyzeCapture = { rawText ->
+                                    viewModel.prepareSharedCaptureForChat(rawText)
+                                    scope.launch { pagerState.animateScrollToPage(1) }
+                                }
+                            )
+                            // Réglages en accès direct (page 4, restaurée le
+                            // 17/12) : tous les branchements existants, aucun
+                            // contenu dupliqué avec le centre (avatar).
+                            4 -> SettingsScreen(
+                                onOpenControlCenter = {
+                                    viewModel.openOverlay(AxonysOverlay.AGENT)
+                                },
+                                onOpenIdentityTab = {
+                                    viewModel.openOverlay(AxonysOverlay.AGENT, segment = 2)
+                                },
+                                onOpenProfileEditor = {
+                                    viewModel.showOnboardingEditor = true
+                                },
+                                themeMode = themeMode,
+                                accountUsage = viewModel.accountUsage,
+                                adsConfigured = BuildConfig.ADMOB_APP_ID.isNotBlank(),
+                                settingsAdsEnabled = AdsConsentManager.canRequestAds,
+                                onRequestAdsConsent = {
+                                    (context as? Activity)?.let { activity ->
+                                        AdsConsentManager.request(activity)
+                                    }
+                                },
+                                onPurchaseProduct = { productId ->
+                                    (context as? Activity)?.let { activity ->
+                                        BillingRuntime.manager?.launchProduct(activity, productId)
+                                    }
+                                },
+                                productPrices = viewModel.productPrices,
+                                onRewardedBudgetAd = {
+                                    (context as? Activity)?.let { activity ->
+                                        viewModel.startRewardedBudgetAd(activity)
+                                    }
+                                },
+                                rewardedAdInProgress = viewModel.rewardedAdInProgress,
+                                rewardedAdMessage = viewModel.rewardedAdMessage,
+                                budgetMessage = viewModel.budgetMessage,
+                                isIslandEnabled = isIslandEnabled,
+                                isModelInstalled = isModelInstalled,
+                                isDownloadingModel = isDownloadingModel,
+                                modelDownloadProgress = modelDownloadProgress,
+                                recommendedLocalModelName = recommendedLocalModelName,
+                                canDownloadLocalModel = canDownloadLocalModel,
+                                modelDownloadError = modelDownloadError,
+                                isWorkspaceCloudConnected = isWorkspaceCloudConnected,
+                                onDeleteLocalModels = onDeleteLocalModels,
+                                googleAccount = googleAccount,
+                                axonysUserId = currentUserId,
+                                onIslandToggle = onIslandToggle,
+                                onDownloadModel = onDownloadModel,
+                                onGoogleSignIn = onGoogleSignIn,
+                                onGoogleSignOut = onGoogleSignOut,
+                                onWorkspaceConnect = onWorkspaceConnect,
+                                onWorkspaceDisconnect = onWorkspaceDisconnect,
+                                isWorkspaceDriveGranted = isWorkspaceDriveGranted,
+                                onWorkspaceDriveConnect = onWorkspaceDriveConnect,
+                                onWorkspaceDrivePurge = onWorkspaceDrivePurge,
+                                onExploreMemory = {
+                                    viewModel.openOverlay(AxonysOverlay.MEMORY)
+                                },
+                                onOpenMenu = { viewModel.showSidebar = true },
+                                dataExportJson = viewModel.dataExportJson,
+                                dataExportPending = viewModel.dataExportPending,
+                                onExportData = viewModel::prepareDataExport,
+                                onExportConsumed = viewModel::consumeDataExport,
+                                onDeleteAllData = viewModel::startDataWipe,
+                                canWipeData = googleAccount != null,
+                                wipeResult = viewModel.dataWipeResult,
+                                isAdmin = viewModel.isAdmin,
+                                mcpServers = viewModel.mcpServers,
+                                mcpDiscoveredTools = viewModel.mcpDiscoveredTools,
+                                mcpDiscovering = viewModel.mcpDiscovering,
+                                mcpAdminError = viewModel.mcpAdminError,
+                                mcpOAuthStarting = viewModel.mcpOAuthStarting,
+                                onMcpDiscover = { url, token ->
+                                    viewModel.discoverMcpServer(url, token)
+                                },
+                                onMcpRegister = viewModel::registerMcpServer,
+                                onMcpToggleStatus = viewModel::setMcpServerStatus,
+                                onMcpDelete = viewModel::deleteMcpServer,
+                                onMcpSetAuth = viewModel::setMcpServerAuth,
+                                onMcpClearAuth = viewModel::clearMcpServerAuth,
+                                onMcpOAuthConnect = onMcpOAuthConnect,
+                                onMcpRefresh = viewModel::refreshMcpServers,
+                                onMcpClearError = viewModel::clearMcpAdminError,
+                                serverProfiles = viewModel.serverProfiles,
+                                currentServerUrl = viewModel.serverUrl,
+                                machineProbeStates = viewModel.machineProbeStates,
+                                machineSwitchingId = viewModel.machineSwitchingId,
+                                onProbeMachine = viewModel::probeServerProfile,
+                                onSwitchMachine = viewModel::switchServerProfile,
+                                onAddMachine = viewModel::addServerProfile,
+                                onRemoveMachine = viewModel::removeServerProfile,
+                                desktopDevices = viewModel.desktopDevices,
+                                desktopDevicesMessage = viewModel.desktopDevicesMessage,
+                                desktopOrderStatus = viewModel.desktopOrderStatus,
+                                onLoadDesktopDevices = viewModel::loadDesktopDevices,
+                                onPairDesktop = viewModel::pairDesktopDevice,
+                                onRevokeDesktop = viewModel::revokeDesktopDevice,
+                                onSendDesktopOrder = viewModel::sendDesktopOrder,
+                                onRefreshDesktopOrder = viewModel::refreshDesktopOrder,
+                                desktopBusy = viewModel.desktopActionInFlight,
+                                mutedProposalTypes = viewModel.approvalRules,
+                                onReactivateProposalType = { type ->
+                                    viewModel.applyFeedbackRule(type, "allow")
+                                }
+                            )
+                        }
+                    }
+                }
+
+                // Indicateur de pages supprimé : la navigation passe par le menu
+                // latéral global (pastilles d'alerte incluses), le swipe est conservé.
+
+                // Refonte : hôte d'overlay unique (Suivis, Mémoire, Connecteurs)
+                // — un seul écran par-dessus la base, jamais d'empilement.
+                AxonysOverlayHost(
+                    viewModel = viewModel,
+                    currentUserId = currentUserId,
+                    // Mêmes marges système que le pager : sans elles, l'overlay
+                    // passait sous la barre de navigation et la fin de la liste
+                    // (dernier bouton) restait inaccessible au défilement.
+                    contentModifier = Modifier.padding(contentPadding),
+                    onOpenPriorities = { taskId ->
+                        taskId?.let(viewModel::focusTask)
+                        scope.launch { pagerState.animateScrollToPage(2) }
+                    },
+                    onOpenSettings = {
+                        viewModel.closeOverlay()
+                        scope.launch { pagerState.animateScrollToPage(4) }
+                    },
+                    onOpenDecisions = {
+                        viewModel.closeOverlay()
+                        scope.launch { pagerState.animateScrollToPage(3) }
+                    },
+                    onOpenChatProposal = { proposalId ->
+                        viewModel.focusProposalInMainChat(proposalId)
+                        viewModel.closeOverlay()
+                        scope.launch { pagerState.animateScrollToPage(1) }
+                    },
+                    onAnalyzeCapture = { rawText ->
+                        viewModel.prepareSharedCaptureForChat(rawText)
+                        viewModel.closeOverlay()
+                        scope.launch { pagerState.animateScrollToPage(1) }
+                    },
+                    onReconnect = onGoogleSignIn
+                )
+
+                // Bouton tiroir : intégré en haut à gauche de l'en-tête de
+                // CHAQUE page (accueil, chat, priorités, décisions,
+                // réglages) — plus de bouton flottant en bas (retour
+                // appareil 18/12 : l'opérateur veut la place du haut,
+                // comme celle du chat, partout).
+                if (viewModel.showSidebar) {
+                    AxonysDrawerPanel(
+                        viewModel = viewModel,
+                        threadColor = viewModel.threadColor,
+                        currentPage = pagerState.currentPage,
+                        onNavigateToPage = { target ->
+                            scope.launch { pagerState.animateScrollToPage(target) }
+                        },
+                        onClose = { viewModel.showSidebar = false }
+                    )
+                }
+                // --- DYNAMIC ISLAND (Axonys 2.0) ---
+                // Supprimé d'ici car le AxonysOverlayService s'en occupe déjà au niveau système.
+                // Cela évite d'avoir deux islandes l'une sur l'autre quand l'app est ouverte.
+            }
         }
     }
-}
+    }

@@ -1,11 +1,20 @@
 <resources>
     <string name="app_name">Axonys XR</string>
-    <string name="hello_ai_glasses">Hello, Display Glasses!</string>
-    <string name="launch">Launch</string>
-    <string name="status_prefix">Status:</string>
-    <string name="status_connected">Connected</string>
-    <string name="status_disconnected">Disconnected</string>
-    <string name="unsupported_android_version">This version of Android is not supported</string>
-    <string name="close">Close</string>
-    <string name="talk">Talk</string>
+    <string name="hello_ai_glasses">Axonys est prêt. Touchez pour répéter, balayez pour parler.</string>
+    <string name="goodbye_ai_glasses">Au revoir !</string>
+    <string name="launch">Lancer</string>
+    <string name="status_prefix">État :</string>
+    <string name="status_connected">Connecté</string>
+    <string name="status_disconnected">Déconnecté</string>
+    <string name="unsupported_android_version">Cette version d’Android n’est pas prise en charge</string>
+    <string name="close">Fermer</string>
+    <string name="talk">Parler</string>
+    <string name="permission_mic_rationale">Axonys a besoin du micro pour t’écouter et te répondre.</string>
+    <string name="mic_muted">Micro coupé</string>
+    <string name="thinking">Je réfléchis…</string>
+    <string name="tap_stop_audio">Touchez pour arrêter</string>
+    <string name="tap_repeat">Touchez pour répéter</string>
+    <string name="tap_mute_mic">Touchez pour couper le micro</string>
+    <string name="tap_allow_mic">Touchez pour autoriser le micro</string>
+    <string name="tap_retry">Touchez pour réessayer</string>
 </resources>

@@ -7,6 +7,8 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.os.Build
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -24,6 +26,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import retrofit2.HttpException
+import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
@@ -61,6 +64,54 @@ class AgentNotificationSyncWorker(context: Context, params: WorkerParameters) :
         }
 
         private const val TAG = "AgentNotificationSync"
+
+        const val CHANNEL_LEGACY = "axonys_cloud_agent"
+        const val CHANNEL_URGENT = "axonys_agent_urgent"
+        const val CHANNEL_PROPOSALS = "axonys_agent_proposals"
+        const val CHANNEL_BRIEFING = "axonys_agent_briefing"
+
+        fun ensureNotificationChannels(manager: NotificationManager) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+            manager.createNotificationChannel(
+                NotificationChannel(CHANNEL_LEGACY, "Axonys Cloud Agent", NotificationManager.IMPORTANCE_DEFAULT)
+            )
+            manager.createNotificationChannel(
+                NotificationChannel(CHANNEL_URGENT, "Axonys urgent", NotificationManager.IMPORTANCE_HIGH)
+            )
+            manager.createNotificationChannel(
+                NotificationChannel(CHANNEL_PROPOSALS, "Axonys propositions", NotificationManager.IMPORTANCE_DEFAULT)
+            )
+            manager.createNotificationChannel(
+                NotificationChannel(CHANNEL_BRIEFING, "Axonys briefings", NotificationManager.IMPORTANCE_LOW)
+            )
+        }
+
+        fun channelIdFor(item: AgentNotificationItem): String = when {
+            item.proposal_id != null -> CHANNEL_PROPOSALS
+            AgentBriefingThread.isBriefingType(item.type) -> CHANNEL_BRIEFING
+            item.type == "task_due" || item.type.startsWith("responsibility") -> CHANNEL_URGENT
+            else -> CHANNEL_PROPOSALS
+        }
+
+        /** Annule la notification locale d'une proposition traitée ailleurs. */
+        fun cancelForProposal(context: Context, proposalId: String) {
+            try {
+                val prefs = PrefsManager.getEncryptedPrefs(context)
+                val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                val prefix = "agent_notif_proposal_"
+                val keys = prefs.all.keys.filter {
+                    it.startsWith(prefix) && prefs.getString(it, null) == proposalId
+                }
+                keys.forEach { key ->
+                    val notifId = key.removePrefix(prefix)
+                    val stableId = prefs.getInt("agent_notif_id_$notifId", 0)
+                    if (stableId != 0) manager.cancel(stableId)
+                    prefs.edit().remove(key).commit()
+                }
+            } catch (_: Exception) {
+                // Jamais bloquant pour la synchronisation principale.
+            }
+        }
     }
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
@@ -87,21 +138,9 @@ class AgentNotificationSyncWorker(context: Context, params: WorkerParameters) :
 
             val notificationManager = applicationContext
                 .getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            val channelId = "axonys_cloud_agent"
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                notificationManager.createNotificationChannel(
-                    NotificationChannel(
-                        channelId,
-                        "Axonys Cloud Agent",
-                        NotificationManager.IMPORTANCE_DEFAULT
-                    )
-                )
-            }
-
-            val channelAllowed = Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
-                notificationManager.getNotificationChannel(channelId)?.importance != NotificationManager.IMPORTANCE_NONE
+            ensureNotificationChannels(notificationManager)
             if (!AgentRuntimePolicy.canDisplayNotifications(false, true,
-                NotificationManagerCompat.from(applicationContext).areNotificationsEnabled(), channelAllowed)) {
+                NotificationManagerCompat.from(applicationContext).areNotificationsEnabled(), true)) {
                 return@withContext Result.success()
             }
 
@@ -127,9 +166,23 @@ class AgentNotificationSyncWorker(context: Context, params: WorkerParameters) :
                 // Une notification déjà affichée dont l'ack avait échoué n'est
                 // pas ré-affichée à chaque sync : seul l'ack est rejoué.
                 val displayedKey = "agent_notif_displayed_${owner}_${item.id}"
-                if (!prefs.getBoolean(displayedKey, false)) {
-                    showNotification(notificationManager, channelId, stableNotificationId(prefs, item.id), item)
-                    prefs.edit().putBoolean(displayedKey, true).commit()
+                val itemChannelId = channelIdFor(item)
+                val channelMuted = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                    notificationManager.getNotificationChannel(itemChannelId)?.importance ==
+                    NotificationManager.IMPORTANCE_NONE
+                val proposalTreated = item.proposal_id != null && item.proposal_status != null &&
+                    item.proposal_status != "awaiting_confirmation"
+                if (proposalTreated) {
+                    notificationManager.cancel(stableNotificationId(prefs, item.id))
+                    prefs.edit().remove("agent_notif_proposal_${item.id}").commit()
+                }
+                if (!proposalTreated && !channelMuted && !prefs.getBoolean(displayedKey, false)) {
+                    showNotification(
+                        notificationManager, itemChannelId, stableNotificationId(prefs, item.id), item, owner
+                    )
+                    val editor = prefs.edit().putBoolean(displayedKey, true)
+                    item.proposal_id?.let { editor.putString("agent_notif_proposal_${item.id}", it) }
+                    editor.commit()
                 }
                 try {
                     AxonysApiClient.apiService.acknowledgeAgentNotification(
@@ -167,17 +220,22 @@ class AgentNotificationSyncWorker(context: Context, params: WorkerParameters) :
         manager: NotificationManager,
         channelId: String,
         notificationId: Int,
-        item: AgentNotificationItem
+        item: AgentNotificationItem,
+        owner: String
     ) {
         // Le briefing du matin vit dans son canal dédié, jamais dans le chat
         // principal ; les autres notifs ouvrent la discussion principale.
-        val targetThread = if (AgentBriefingThread.isBriefingType(item.type)) "briefing" else "main"
+        val targetThread = if (item.proactive_message_id == null &&
+            AgentBriefingThread.isBriefingType(item.type)) "briefing" else "main"
         val intent = Intent(applicationContext, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
             putExtra("notif_title", item.title)
             putExtra("notif_message", item.message)
             putExtra("notif_thread_id", targetThread)
             putExtra("notif_id", item.id)
+            putExtra("notif_owner", owner)
+            item.proposal_id?.let { putExtra("notif_proposal_id", it) }
+            item.proactive_message_id?.let { putExtra("notif_proactive_id", it) }
             if (item.title == "Responsabilité en attente") {
                 item.responsibility_id?.let { putExtra("notif_responsibility_id", it) }
             }
@@ -188,6 +246,44 @@ class AgentNotificationSyncWorker(context: Context, params: WorkerParameters) :
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        fun actionIntent(kind: String, requestCode: Int): PendingIntent {
+            val actionIntent = Intent(applicationContext, NotificationActionReceiver::class.java).apply {
+                action = "com.axonys.ai.NOTIF_ACTION"
+                putExtra("action_kind", kind)
+                putExtra("proposal_id", item.proposal_id.orEmpty())
+                putExtra("notification_server_id", item.id)
+                putExtra("android_notification_id", notificationId)
+            }
+            return PendingIntent.getBroadcast(
+                applicationContext, requestCode, actionIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        }
+        // Phase 1 : grande icône = avatar généré lu dans le cache disque
+        // durable du compte (aucun réseau dans ce worker de notification).
+        // Phase 4 (plan v21) : repli sur le preset embarqué (`assets/presets`)
+        // quand aucun avatar généré n'est en cache — l'icône n'est jamais vide.
+        val largeIcon: Bitmap? = runCatching {
+            val identity = cachedAssistantIdentity(applicationContext)
+            val artifactBytes: ByteArray? = identity.avatar_artifact_id?.let { artifact ->
+                readAvatarCache(
+                    File(applicationContext.filesDir, AVATAR_CACHE_DIR_NAME),
+                    AgentSettingsOutbox.owner(applicationContext),
+                    artifact
+                )
+            }
+            val bytes: ByteArray? = if (artifactBytes != null) {
+                artifactBytes
+            } else {
+                val files = applicationContext.assets.list("presets").orEmpty().toList()
+                val file = com.axonys.ai.ui.components.presetStillAssetFor(
+                    identity.avatar_preset, "idle", files
+                )
+                if (file == null) null else applicationContext.assets
+                    .open("presets/$file").use { it.readBytes() as ByteArray }
+            }
+            bytes?.let { decodeNotificationAvatarIcon(it) }
+        }.getOrNull()
         val notification = NotificationCompat.Builder(applicationContext, channelId)
             .setSmallIcon(R.drawable.ic_stat_axonys)
             .setContentTitle(item.title)
@@ -195,13 +291,50 @@ class AgentNotificationSyncWorker(context: Context, params: WorkerParameters) :
             .setStyle(NotificationCompat.BigTextStyle().bigText(item.message))
             .setCategory(NotificationCompat.CATEGORY_RECOMMENDATION)
             .setContentIntent(pendingIntent)
+            .apply {
+                if (canShowNotificationProposalActions(item)) {
+                    if (item.actions.any { it.action == "already_done" }) {
+                        addAction(
+                            NotificationCompat.Action(
+                                R.drawable.ic_stat_axonys, "Déjà fait",
+                                actionIntent("already_done", notificationId * 10 + 1)
+                            )
+                        )
+                    }
+                    addAction(
+                        NotificationCompat.Action(
+                            R.drawable.ic_stat_axonys, "Ignorer",
+                            actionIntent("ignore", notificationId * 10 + 2)
+                        )
+                    )
+                }
+                if (item.proposal_id != null || item.proactive_message_id != null) {
+                    setDeleteIntent(actionIntent("swiped", notificationId * 10 + 3))
+                }
+            }
             .setAutoCancel(true)
             .setOnlyAlertOnce(true)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(NotificationCompat.Builder(applicationContext, channelId)
-                .setSmallIcon(R.drawable.ic_stat_axonys).setContentTitle("Axonys")
+                .setSmallIcon(R.drawable.ic_stat_axonys)
+                .setContentTitle(cachedAssistantName(applicationContext))
                 .setContentText("Nouveau message de ton agent").build())
+            .apply { largeIcon?.let { setLargeIcon(it) } }
             .build()
         manager.notify(notificationId, notification)
     }
+}
+
+/** Grande icône de notification décodée à la taille d'affichage (128 px)
+ *  sans jamais charger l'image source pleine résolution. */
+private fun decodeNotificationAvatarIcon(bytes: ByteArray): Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    val options = BitmapFactory.Options().apply {
+        inSampleSize = com.axonys.ai.ui.components.avatarDecodeSampleSize(
+            maxOf(bounds.outWidth, bounds.outHeight), 128
+        )
+    }
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
 }

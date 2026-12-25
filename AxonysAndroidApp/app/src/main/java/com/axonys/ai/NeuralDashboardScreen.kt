@@ -2,15 +2,20 @@ package com.axonys.ai
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
+import com.axonys.ai.ui.components.AxonysTone
+import com.axonys.ai.ui.components.toneContainer
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -25,14 +30,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.axonys.ai.ui.components.AxonysCaption
 import com.axonys.ai.ui.components.AxonysCard
 import com.axonys.ai.ui.components.AxonysDialog
 import com.axonys.ai.ui.components.AxonysEmptyState
 import com.axonys.ai.ui.components.AxonysRow
 import com.axonys.ai.ui.components.AxonysSection
+import com.axonys.ai.ui.components.AxonysMenuButton
 import com.axonys.ai.ui.components.AxonysSpacing
 import com.axonys.ai.ui.components.AxonysStatusChip
-import com.axonys.ai.ui.components.AxonysTone
+import com.axonys.ai.ui.components.AgentPresence
 import com.axonys.ai.ui.components.proposalStatusLabel
 import com.axonys.ai.ui.components.proposalStatusTone
 import kotlinx.coroutines.delay
@@ -62,23 +70,29 @@ fun NeuralDashboardScreen(
     // valeurs de capteurs ; un résumé suffit, le reste est à la demande.
     var showSignals by remember { mutableStateOf(false) }
     val activeCount = features.count { Math.abs(it) > 0.05f }
-    val accentColor = if (MaterialTheme.colorScheme.background.luminance() > 0.5f) {
-        Color(0xFFB39DDB)
-    } else {
-        MaterialTheme.colorScheme.primary
-    }
+    val accentColor = MaterialTheme.colorScheme.primary
     val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
     val dateLabel = remember {
         java.text.SimpleDateFormat("EEEE d MMMM", java.util.Locale.FRENCH)
             .format(java.util.Date()).replaceFirstChar { it.uppercase() }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-    ) {
-        Column(modifier = Modifier.fillMaxSize().padding(24.dp).statusBarsPadding()) {
+    // Pas de fond opaque ici : le dégradé de la page mère doit traverser
+    // (sinon couture de deux tons visible autour de la barre flottante).
+    // Colonne défilante : le contenu (signaux, activité) dépasse l'écran.
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(24.dp)
+                .statusBarsPadding()
+        ) {
+            // Bouton tiroir en haut à gauche, seul sur sa ligne : le titre
+            // reste pleine largeur et aligné au bord gauche, comme les
+            // sections en dessous (retour appareil 18/12).
+            AxonysMenuButton(onClick = { viewModel.showSidebar = true })
+            Spacer(modifier = Modifier.height(AxonysSpacing.sm))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -86,23 +100,57 @@ fun NeuralDashboardScreen(
             ) {
                 Column {
                     Text(
+                        dateLabel,
+                        style = MaterialTheme.typography.displaySmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        letterSpacing = -0.5.sp
+                    )
+                    Spacer(modifier = Modifier.height(AxonysSpacing.xs))
+                    Text(
                         dayGreeting(hour),
                         style = MaterialTheme.typography.headlineMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        dateLabel,
-                        style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        letterSpacing = 2.sp
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
 
                 Row {
                     IconButton(onClick = { showHelp = true }) {
-                        Icon(Icons.Default.Info, contentDescription = "Help", tint = accentColor)
+                        Icon(Icons.Default.Info, contentDescription = "Aide", tint = accentColor)
+                    }
+                }
+            }
+
+            // État agent visible : pastille + libellé + échéance, cible 48 dp
+            Spacer(modifier = Modifier.height(AxonysSpacing.xs))
+            AgentPresence(viewModel = viewModel, onClick = { viewModel.openOverlay(AxonysOverlay.AGENT) })
+
+            // Première proposition réelle d'abord (onboarding valeur-d'abord,
+            // contrôle v11) : dès qu'une proposition attend, elle est visible
+            // dès l'accueil, avant tout questionnaire résiduel.
+            var proposalBannerDismissed by rememberSaveable { mutableStateOf(false) }
+            val pendingProposals = viewModel.agentProposals.count { it.status == "awaiting_confirmation" }
+            if (pendingProposals > 0 && !proposalBannerDismissed) {
+                Spacer(modifier = Modifier.height(AxonysSpacing.sm))
+                AxonysCard {
+                    Column(modifier = Modifier.padding(AxonysSpacing.md)) {
+                        Text(
+                            if (pendingProposals == 1) "Tu as 1 proposition à décider"
+                            else "Tu as $pendingProposals propositions à décider",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        AxonysCaption(text = "Préparée par Axonys — à confirmer ou ignorer dans Décisions.")
+                        Row {
+                            TextButton(onClick = { viewModel.openDecisionsPage() }) {
+                                Text("Voir la proposition")
+                            }
+                            TextButton(onClick = { proposalBannerDismissed = true }) {
+                                Text("Plus tard")
+                            }
+                        }
                     }
                 }
             }
@@ -169,7 +217,7 @@ fun NeuralDashboardScreen(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            "• Cerveau Local (MLP) : Un réseau de neurones de 115 000 paramètres qui analyse 64 capteurs (heure, lieu, mouvement, batterie...) toutes les 30 secondes directement sur votre téléphone.",
+                            "• Cerveau Local (MLP) : Un réseau de neurones de 115 000 paramètres qui analyse 64 capteurs (heure, lieu, mouvement, batterie...) toutes les 30 secondes directement sur ton téléphone.",
                             style = MaterialTheme.typography.bodySmall
                         )
                         Text(
@@ -181,7 +229,7 @@ fun NeuralDashboardScreen(
                             style = MaterialTheme.typography.bodySmall
                         )
                         Text(
-                            "Cette approche garantit une réactivité instantanée et protège votre vie privée en filtrant les données localement.",
+                            "Cette approche garantit une réactivité instantanée et protège ta vie privée en filtrant les données localement.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.primary,
                             fontWeight = FontWeight.Medium
@@ -242,7 +290,7 @@ fun ProjectStatusResults(result: ProjectStatusResponse) {
     )
     ProjectSourceSection("Tâches", result.tasks) { item ->
         (projectItemText(item, "name") ?: "Sans titre") to
-            projectItemText(item, "due_at")
+            projectItemText(item, "due_at")?.let { TaskDeadlineCodec.display(it) }
     }
     ProjectSourceSection("Mémoire", result.facts) { item ->
         val title = projectItemText(item, "title") ?: "Sans titre"
@@ -250,7 +298,7 @@ fun ProjectStatusResults(result: ProjectStatusResponse) {
     }
     ProjectSourceSection("Agenda", result.calendar) { item ->
         (projectItemText(item, "summary") ?: "Sans titre") to
-            projectItemText(item, "start")
+            projectItemText(item, "start")?.let { TaskDeadlineCodec.display(it) }
     }
     ProjectSourceSection("Gmail", result.gmail) { item ->
         val subject = projectItemText(item, "subject") ?: "Sans objet"
@@ -421,8 +469,10 @@ fun BonjourBento(
             }
             urgentTasks.firstOrNull()?.let { top ->
                 BentoTile(
-                    number = "${(top.score ?: 0.0).toInt()}%",
-                    label = top.name ?: "Sans titre",
+                    // Échelle explicite (audit UI v14) : un score sans bornes
+                    // ne dit rien — /100 comme dans l'écran Priorités.
+                    number = "${(top.score ?: 0.0).toInt()}/100",
+                    label = (top.name ?: "Sans titre") + " — priorité la plus haute",
                     tone = if (top.urgency >= 8) AxonysTone.Error else AxonysTone.Neutral,
                     onClick = { onOpenPriorities(top.id?.toString()) },
                     modifier = Modifier.fillMaxWidth()
@@ -477,7 +527,10 @@ fun BentoTile(
     modifier: Modifier = Modifier
 ) {
     AxonysCard(onClick = onClick, modifier = modifier) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     number,
@@ -493,7 +546,13 @@ fun BentoTile(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            AxonysStatusChip(text = label, tone = tone)
+            // Icône chevron au lieu du chip redondant (Phase 4 Identité)
+            Icon(
+                imageVector = Icons.Default.ChevronRight,
+                contentDescription = "Ouvrir",
+                tint = toneContainer(tone),
+                modifier = Modifier.size(20.dp).padding(end = 8.dp)
+            )
         }
     }
 }
@@ -567,7 +626,7 @@ private fun TodayCard(
         calendarReadState = viewModel.localCalendarReadState,
         proactiveStatus = proactiveStatusWithTime,
         onOpenAgentSettings = if (!viewModel.cloudAgentEnabled) {
-            { onNavigateToPage(3) }
+            { viewModel.openOverlay(AxonysOverlay.AGENT) }
         } else null,
         onOpenBriefing = onOpenBriefing,
         onOpenPriorities = { taskId ->
@@ -595,11 +654,7 @@ private fun TodayCard(
 fun FeatureNode(index: Int, value: Float) {
     val name = featureLabels.getOrElse(index) { "FEATURE_$index" }
     val isActive = Math.abs(value) > 0.05f
-    val accentColor = if (MaterialTheme.colorScheme.background.luminance() > 0.5f) {
-        Color(0xFFB39DDB)
-    } else {
-        MaterialTheme.colorScheme.primary
-    }
+    val accentColor = MaterialTheme.colorScheme.primary
     val color = if (isActive) accentColor else Color.Gray.copy(alpha = 0.2f)
     
     Surface(
@@ -619,7 +674,7 @@ fun FeatureNode(index: Int, value: Float) {
                 fontSize = 8.sp,
                 fontWeight = FontWeight.Bold,
                 fontFamily = FontFamily.Monospace,
-                color = if (isActive) color else Color(0xFF9AA0B2),
+                color = if (isActive) color else MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center

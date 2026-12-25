@@ -9,6 +9,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import android.util.Log
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.MultipartBody
+import okhttp3.RequestBody.Companion.toRequestBody
 import com.google.gson.Gson
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -122,6 +125,107 @@ class AxonysRepository() {
 
     suspend fun getAccountMetrics(identityToken: String, periodDays: Int = 30) = safeApiCall {
         apiService.getAccountMetrics("Bearer $identityToken", periodDays)
+    }
+    suspend fun getAttentionSummary(identityToken: String, days: Int = 7) = safeApiCall {
+        apiService.getAttentionSummary("Bearer $identityToken", days)
+    }
+    suspend fun applyProposalAction(
+        identityToken: String, proposalId: String, request: ProposalActionRequest
+    ) = safeApiCall(retryCount = 1) {
+        apiService.applyProposalAction("Bearer $identityToken", proposalId, request)
+    }
+    suspend fun recordNotificationSwipe(identityToken: String, notificationId: String) = safeApiCall {
+        apiService.recordNotificationSwipe("Bearer $identityToken", notificationId)
+    }
+    suspend fun getAutonomyReport(identityToken: String) = safeApiCall {
+        apiService.getAutonomyReport("Bearer $identityToken")
+    }
+    suspend fun getAgentJournal(identityToken: String, limit: Int = 50) = safeApiCall {
+        apiService.getAgentJournal("Bearer $identityToken", limit)
+    }
+    suspend fun getAgentRuns(identityToken: String, limit: Int = 20) = safeApiCall {
+        apiService.getAgentRuns("Bearer $identityToken", limit)
+    }
+    suspend fun cancelAgentRun(identityToken: String, runId: String) = safeApiCall(retryCount = 1) {
+        apiService.cancelAgentRun("Bearer $identityToken", runId)
+    }
+    suspend fun getEmailQuarantine(identityToken: String, limit: Int = 20) = safeApiCall {
+        apiService.getEmailQuarantine("Bearer $identityToken", limit)
+    }
+    suspend fun releaseEmailQuarantine(identityToken: String, quarantineId: String) =
+        safeApiCall(retryCount = 1) {
+            apiService.releaseEmailQuarantine("Bearer $identityToken", quarantineId)
+        }
+    suspend fun discardEmailQuarantine(identityToken: String, quarantineId: String) =
+        safeApiCall(retryCount = 1) {
+            apiService.discardEmailQuarantine("Bearer $identityToken", quarantineId).isSuccessful
+        }
+    suspend fun getSoul(identityToken: String) = safeApiCall {
+        apiService.getSoul("Bearer $identityToken")
+    }
+    suspend fun updateSoul(identityToken: String, request: SoulUpdateRequest) = safeApiCall {
+        apiService.updateSoul("Bearer $identityToken", request)
+    }
+    suspend fun getIdentity(identityToken: String) = safeApiCall {
+        apiService.getIdentity("Bearer $identityToken")
+    }
+    suspend fun updateIdentity(identityToken: String, request: IdentityUpdateRequest) =
+        safeApiCall(retryCount = 1) {
+            apiService.updateIdentity("Bearer $identityToken", request)
+        }
+    suspend fun updateVoiceCatalog(identityToken: String, request: VoiceCatalogUpdateRequest) =
+        safeApiCall(retryCount = 1) {
+            apiService.updateVoiceCatalog("Bearer $identityToken", request)
+        }
+    suspend fun getProviderKeys(identityToken: String) = safeApiCall {
+        apiService.getProviderKeys("Bearer $identityToken")
+    }
+    suspend fun putProviderKey(identityToken: String, request: ProviderKeyCreateRequest) =
+        safeApiCall(retryCount = 1) {
+            apiService.putProviderKey("Bearer $identityToken", request)
+        }
+    suspend fun testProviderKey(identityToken: String, request: ProviderKeyTestRequest) =
+        safeApiCall(retryCount = 1) {
+            apiService.testProviderKey("Bearer $identityToken", request)
+        }
+    suspend fun revokeProviderKey(identityToken: String, keyId: String) =
+        safeApiCall(retryCount = 1) {
+            apiService.revokeProviderKey("Bearer $identityToken", keyId)
+        }
+    suspend fun getByokRouting(identityToken: String) = safeApiCall {
+        apiService.getByokRouting("Bearer $identityToken")
+    }
+    suspend fun getByokUsage(identityToken: String) = safeApiCall {
+        apiService.getByokUsage("Bearer $identityToken")
+    }
+    suspend fun updateByokRouting(identityToken: String, request: ByokRoutingUpdateRequest) =
+        safeApiCall(retryCount = 1) {
+            apiService.updateByokRouting("Bearer $identityToken", request)
+        }
+    // Choix fournisseur d’une conversation : écritures idempotentes côté
+    // serveur (préférence du fil), retry borné à une tentative.
+    suspend fun getThreadProvider(identityToken: String, threadId: String) =
+        safeApiCall(retryCount = 1) {
+            apiService.getThreadProvider("Bearer $identityToken", threadId)
+        }
+    suspend fun updateThreadProvider(identityToken: String, request: ThreadProviderUpdateRequest) =
+        safeApiCall(retryCount = 1) {
+            apiService.updateThreadProvider("Bearer $identityToken", request)
+        }
+    suspend fun clearThreadProvider(identityToken: String, threadId: String) =
+        safeApiCall(retryCount = 1) {
+            apiService.clearThreadProvider("Bearer $identityToken", threadId)
+        }
+    suspend fun generateAvatar(identityToken: String, description: String) =
+        safeApiCall(retryCount = 1) {
+            apiService.generateAvatar("Bearer $identityToken", AvatarGenerateRequest(description))
+        }
+    suspend fun generateAvatarVariants(identityToken: String, description: String) =
+        safeApiCall(retryCount = 1) {
+            apiService.generateAvatarVariants("Bearer $identityToken", AvatarVariantsRequest(description))
+        }
+    suspend fun getAvatarContent(identityToken: String, artifactId: String) = safeApiCall {
+        apiService.getAvatarContent("Bearer $identityToken", artifactId)
     }
     suspend fun getWorkingProfile(identityToken: String) = safeApiCall {
         apiService.getWorkingProfile("Bearer $identityToken")
@@ -246,6 +350,10 @@ class AxonysRepository() {
         apiService.createCaptureItem("Bearer $identityToken", CaptureCreateRequest("note", text.take(2000)))
     }
 
+    suspend fun discardCaptureItem(identityToken: String, itemId: String) = safeApiCall(retryCount = 1) {
+        apiService.discardCaptureItem("Bearer $identityToken", itemId)
+    }
+
     // Phase 8 : brouillons Workspace — validation 1-clic, jamais d'envoi automatique.
     // retryCount = 1 : la confirmation est idempotente côté serveur (prepared -> confirmé),
     // un second appel répond 404 sans dupliquer d'effet externe.
@@ -256,6 +364,37 @@ class AxonysRepository() {
     suspend fun getProjectStatus(identityToken: String, query: String) = safeApiCall {
         apiService.getProjectStatus("Bearer $identityToken", query)
     }
+
+    suspend fun updateWorkspaceDraft(
+        identityToken: String, draftId: String, request: WorkspaceDraftUpdateRequest
+    ) = safeApiCall(retryCount = 1) {
+        apiService.updateWorkspaceDraft("Bearer $identityToken", draftId, request)
+    }
+
+    suspend fun uploadArtifact(
+        identityToken: String, bytes: ByteArray, filename: String, mime: String
+    ) = safeApiCall(retryCount = 1) {
+        val mediaType = mime.substringBefore(';').trim().lowercase().toMediaTypeOrNull()
+            ?: "application/octet-stream".toMediaTypeOrNull()!!
+        val body = bytes.toRequestBody(mediaType)
+        val part = MultipartBody.Part.createFormData("file", filename, body)
+        apiService.uploadArtifact("Bearer $identityToken", part)
+    }
+
+    suspend fun getLegalAcceptance(identityToken: String) = safeApiCall(retryCount = 1) {
+        apiService.getLegalAcceptance("Bearer $identityToken")
+    }
+
+    suspend fun recordLegalAcceptance(
+        identityToken: String, request: LegalAcceptanceRequest
+    ) = safeApiCall(retryCount = 1) {
+        apiService.recordLegalAcceptance("Bearer $identityToken", request)
+    }
+
+    suspend fun cancelChatGeneration(identityToken: String, requestId: String) =
+        safeApiCall(retryCount = 1) {
+            apiService.cancelChatGeneration("Bearer $identityToken", requestId)
+        }
 
     suspend fun confirmWorkspaceDraft(identityToken: String, draftId: String) = safeApiCall(retryCount = 1) {
         apiService.confirmWorkspaceDraft("Bearer $identityToken", draftId)
@@ -338,6 +477,35 @@ class AxonysRepository() {
 
     suspend fun deleteMonitor(identityToken: String, monitorId: String) = safeApiCall(retryCount = 1) {
         apiService.deleteMonitor("Bearer $identityToken", monitorId)
+    }
+
+    // Journal de passages des suivis (migration 083) : lecture + lancement
+    // immédiat borné par minute côté serveur. Filtre serveur par suivi
+    // (brief mesurable) : l'historique d'un suivi ne dépend plus des 100
+    // passages globaux les plus récents.
+    suspend fun getFollowRuns(
+        identityToken: String,
+        kind: String? = null,
+        refId: String? = null,
+        limit: Int = 100
+    ) = safeApiCall {
+        apiService.getFollowRuns("Bearer $identityToken", kind = kind, refId = refId, limit = limit)
+    }
+
+    suspend fun triggerFollowRun(identityToken: String, kind: String, refId: String) = safeApiCall(retryCount = 1) {
+        apiService.triggerFollowRun("Bearer $identityToken", FollowRunTriggerRequest(kind, refId))
+    }
+
+    /** Rattachement serveur borné d'un ancien identifiant local (best-effort). */
+    suspend fun claimHistory(
+        identityToken: String,
+        legacyUserId: String,
+        proofFingerprint: String
+    ) = safeApiCall(retryCount = 1) {
+        apiService.claimHistory(
+            "Bearer $identityToken",
+            HistoryClaimRequest(legacyUserId, proofFingerprint)
+        )
     }
 
     // T13a/T13i admin : statut opérateur (200 admin / 403 sinon, jamais de fuite).
@@ -516,6 +684,17 @@ class AxonysRepository() {
         apiService.getAgentSettings("Bearer $identityToken")
     }
 
+    suspend fun applyFeedbackRule(identityToken: String, scope: String, decision: String) =
+        safeApiCall(retryCount = 1) {
+            apiService.applyFeedbackRule(
+                "Bearer $identityToken", FeedbackRuleApplyRequest(scope, decision)
+            )
+        }
+
+    suspend fun suggestFeedbackRule(identityToken: String) = safeApiCall(retryCount = 1) {
+        apiService.suggestFeedbackRule("Bearer $identityToken")
+    }
+
     suspend fun getAccountUsage(identityToken: String) = safeApiCall {
         apiService.getAccountUsage("Bearer $identityToken")
     }
@@ -537,6 +716,30 @@ class AxonysRepository() {
         }
 
     suspend fun getAgentActivity(identityToken: String) = safeApiCall { apiService.getAgentActivity("Bearer $identityToken") }
+
+    // PC distant (phase 5) : mutations en une seule tentative
+    // (retryCount = 1 = un seul appel, jamais de rejeu) + clé
+    // d'idempotence côté envoi d'ordre.
+    suspend fun getDesktopDevices(identityToken: String) = safeApiCall {
+        apiService.getDesktopDevices("Bearer $identityToken")
+    }
+
+    suspend fun pairDesktopDevice(identityToken: String, code: String) = safeApiCall(retryCount = 1) {
+        apiService.pairDesktopDevice("Bearer $identityToken", DesktopPairCodeRequest(code))
+    }
+
+    suspend fun revokeDesktopDevice(identityToken: String, deviceId: String) = safeApiCall(retryCount = 1) {
+        apiService.revokeDesktopDevice("Bearer $identityToken", deviceId)
+    }
+
+    suspend fun createDesktopOrder(identityToken: String, request: DesktopOrderCreateRequest) =
+        safeApiCall(retryCount = 1) {
+            apiService.createDesktopOrder("Bearer $identityToken", request)
+        }
+
+    suspend fun getDesktopOrder(identityToken: String, orderId: String) = safeApiCall {
+        apiService.getDesktopOrder("Bearer $identityToken", orderId)
+    }
     suspend fun getAgentResponsibilities(identityToken: String) = safeApiCall {
         apiService.getAgentResponsibilities("Bearer $identityToken")
     }
@@ -696,7 +899,8 @@ class AxonysRepository() {
                         if (json.isEmpty()) continue
                         
                         if (json == "[DONE]" || json == "DONE") {
-                            emit(StreamChunk(done = true))
+                            // Marqueur de compatibilité sans statut moteur : fail-closed.
+                            emit(StreamChunk(done = true, status = "interrupted"))
                             doneEmitted = true
                             break
                         }
@@ -760,6 +964,15 @@ class AxonysRepository() {
         apiService.getOwnHistory("Bearer $identityToken", threadId, limit)
     }
 
+    // Marquage consultatif après affichage effectif ; une seule tentative,
+    // le tap suivant peut rejouer l'appel si le réseau était indisponible.
+    suspend fun markProactiveMessageRead(identityToken: String, proactiveId: String) =
+        safeApiCall(retryCount = 1) {
+            apiService.markOwnProactiveMessageRead(
+                "Bearer $identityToken", proactiveId, emptyMap()
+            )
+        }
+
     suspend fun deleteOwnThread(identityToken: String, threadId: String) = safeApiCall(retryCount = 1) {
         apiService.deleteOwnThread("Bearer $identityToken", threadId)
     }
@@ -778,7 +991,7 @@ class AxonysRepository() {
 
     // retryCount = 1 comme les autres mutations : POST non prouvé
     // idempotent, jamais rejoué après réponse incertaine.
-    suspend fun deleteTask(userId: String, body: Map<String, Any?>) = safeApiCall(retryCount = 1) {
+    suspend fun deleteTask(userId: String, body: TaskIdRequest) = safeApiCall(retryCount = 1) {
         apiService.deleteTask(userId, body)
     }
 
@@ -786,7 +999,7 @@ class AxonysRepository() {
         apiService.deleteOwnedTask("Bearer $identityToken", taskId)
     }
 
-    suspend fun completeTask(userId: String, body: Map<String, Any?>) = safeApiCall(retryCount = 1) {
+    suspend fun completeTask(userId: String, body: TaskIdRequest) = safeApiCall(retryCount = 1) {
         apiService.completeTask(userId, body)
     }
 
@@ -801,7 +1014,7 @@ class AxonysRepository() {
         apiService.deleteMessage(userId, body)
     }
 
-    suspend fun reopenTask(userId: String, body: Map<String, Any?>) = safeApiCall(retryCount = 1) {
+    suspend fun reopenTask(userId: String, body: TaskIdRequest) = safeApiCall(retryCount = 1) {
         apiService.reopenTask(userId, body)
     }
 
@@ -831,6 +1044,24 @@ class AxonysRepository() {
 
     suspend fun deleteMemoryFact(request: DeleteMemoryRequest) = safeApiCall(retryCount = 1) {
         apiService.deleteMemoryFact(request)
+    }
+
+    suspend fun updateMemoryFact(identityToken: String, factId: String, newContent: String) = safeApiCall(retryCount = 1) {
+        apiService.updateMemoryFact("Bearer $identityToken", factId, UpdateMemoryRequest(newContent, ""))
+    }
+
+    suspend fun updateSituationFact(
+        identityToken: String,
+        factId: String,
+        content: String,
+        confidence: Double = 1.0,
+        validUntil: String? = null
+    ) = safeApiCall(retryCount = 1) {
+        apiService.updateSituationFact(
+            "Bearer $identityToken",
+            factId,
+            SituationFactUpdateRequest(content, confidence, validUntil)
+        )
     }
 
     // ──────────────────────────────────────────────────────────────────────

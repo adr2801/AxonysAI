@@ -177,7 +177,7 @@ fun OnboardingScreen(
     isLoading: Boolean = false,
     isLastStep: Boolean = false,
 ) {
-    val progress = stepIndex.toFloat() / totalSteps.coerceAtLeast(1)
+    val progress = (stepIndex + 1).toFloat() / totalSteps.coerceAtLeast(1)
 
     // État local de la réponse en cours, réinitialisé à chaque nouvelle question
     // (questionId comme keyForce pour reset quand la question change).
@@ -294,7 +294,7 @@ fun OnboardingScreen(
                         OutlinedTextField(
                             value = answerText,
                             onValueChange = { answerText = it },
-                            label = { Text(text = "Votre réponse") },
+                            label = { Text(text = "Ta réponse") },
                             placeholder = { Text(text = "Tapez ici…") },
                             singleLine = false,
                             maxLines = 3,

@@ -15,3 +15,4 @@ dependencyResolutionManagement {
 rootProject.name = "AxonysAI"
 include(":app")
 include(":axonys-xr")
+include(":macrobenchmark")

@@ -97,7 +97,7 @@ class BentoPaparazziTest {
                     Modifier.padding(AxonysSpacing.lg),
                     verticalArrangement = Arrangement.spacedBy(AxonysSpacing.sm)
                 ) {
-                    SettingsApparenceSection(themeMode = ThemeMode.VIOLET, onThemeChange = {})
+                    SettingsApparenceSection(themeMode = ThemeMode.VIOLET, onOpenIdentityTab = {})
                 }
             }
         }

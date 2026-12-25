@@ -54,8 +54,11 @@ internal object AgentBriefingThread {
                 isUser = false,
                 isError = false,
                 imageResult = null,
+                fileResult = null,
+                avatarOptions = null,
                 sentAt = null,
                 pendingSend = false,
+                completionStatus = null,
                 timestamp = System.currentTimeMillis()
             )
             val prefs = PrefsManager.getEncryptedPrefs(context)

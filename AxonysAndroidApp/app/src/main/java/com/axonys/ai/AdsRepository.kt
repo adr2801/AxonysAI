@@ -48,12 +48,22 @@ class AdMobAdsRepository : AdsRepository {
     override suspend fun showRewardedBudgetAd(): Boolean = false
 
     fun showRewardedBudgetAd(activity: Activity, onFinished: (Boolean) -> Unit) {
-        if (!AdsConsentManager.canRequestAds && !BuildConfig.DEBUG) {
+        if (!AdsConsentManager.canRequestAds) {
             Log.w("AdMob", "Impression pub récompensée ignorée: consentement non accordé.")
             onFinished(false)
             return
         }
-        val adUnitId = BuildConfig.ADMOB_REWARDED_ID.ifBlank { "ca-app-pub-3940256099942544/5224354917" }
+        // Identifiant de test Google uniquement en debug : en release, un
+        // identifiant absent signifie « non configuré », jamais une pub de
+        // test servie aux utilisateurs (audit v9).
+        val adUnitId = BuildConfig.ADMOB_REWARDED_ID.ifBlank {
+            if (BuildConfig.DEBUG) "ca-app-pub-3940256099942544/5224354917" else ""
+        }
+        if (adUnitId.isBlank()) {
+            Log.w("AdMob", "Pub récompensée non configurée : aucun identifiant en release.")
+            onFinished(false)
+            return
+        }
         RewardedAd.load(
             activity,
             adUnitId,
@@ -88,8 +98,11 @@ class AdMobAdsRepository : AdsRepository {
 
 @Composable
 fun SettingsBannerAd(modifier: Modifier = Modifier) {
-    val unitId = BuildConfig.ADMOB_SETTINGS_BANNER_ID.ifBlank { "ca-app-pub-3940256099942544/6300978111" }
-    if (!AdsConsentManager.canRequestAds && !BuildConfig.DEBUG) return
+    val unitId = BuildConfig.ADMOB_SETTINGS_BANNER_ID.ifBlank {
+        if (BuildConfig.DEBUG) "ca-app-pub-3940256099942544/6300978111" else ""
+    }
+    if (unitId.isBlank()) return
+    if (!AdsConsentManager.canRequestAds) return
 
     AndroidView(
         modifier = modifier

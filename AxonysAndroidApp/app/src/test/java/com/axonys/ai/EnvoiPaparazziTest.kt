@@ -76,30 +76,6 @@ class EnvoiPaparazziTest {
         }
     }
 
-    @Test
-    fun projecteur() {
-        paparazzi.snapshot {
-            AxonysTheme(dark = true) {
-                SpotlightContent(
-                    query = "con",
-                    onQuery = {},
-                    onGo = {},
-                    tasks = listOf(
-                        TaskItem(name = "Relire le contrat", urgency = 9, status = "pending")
-                    ),
-                    proposals = listOf(
-                        AgentProposalItem(
-                            id = "p1",
-                            type = "commitment_follow_up",
-                            arguments = mapOf("title" to "Confirmer le devis"),
-                            status = "awaiting_confirmation"
-                        )
-                    ),
-                    onDismiss = {},
-                    onOpenPriorities = {},
-                    onOpenChat = {}
-                )
-            }
-        }
-    }
+    // Phase 9 (§12) : le test « projecteur » capturait SpotlightContent,
+    // l'écran Spotlight supprimé (zéro appelant) — retiré avec lui.
 }

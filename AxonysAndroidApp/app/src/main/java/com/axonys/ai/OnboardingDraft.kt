@@ -56,6 +56,23 @@ internal object OnboardingDraftLogic {
             emptyList()
         }
     }
+
+    /**
+     * Empreinte d'un ensemble de seaux anonymes en attente (recette 15/12) :
+     * le refus de rattachement est mémorisé par empreinte pour ne pas
+     * reproposer le même dialogue à chaque démarrage ; un contenu nouveau
+     * (compteurs différents) change l'empreinte et repropose.
+     */
+    fun anonymousTransferFingerprint(buckets: List<Pair<String, Int>>): String {
+        val joined = buckets.sortedBy { it.first }
+            .joinToString(",") { "${it.first}:${it.second}" }
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(joined.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }.take(16)
+    }
+
+    fun anonymousTransferDismissalKey(accountId: String): String =
+        "anon_transfer_dismissed_$accountId"
 }
 
 /**
@@ -75,8 +92,20 @@ object OnboardingDraft {
     private val flushMutex = Mutex()
     private val gson = Gson()
 
-    fun owner(context: Context): String? =
-        runCatching { GoogleSignIn.getLastSignedInAccount(context)?.id }.getOrNull()
+    /**
+     * Propriétaire du brouillon : compte Google connecté, sinon dernière
+     * identité mémorisée (même seau que l'historique local), sinon seau
+     * anonyme. Le brouillon déconnecté n'est donc plus jeté (Phase 0).
+     */
+    fun owner(context: Context): String? {
+        val googleId = runCatching { GoogleSignIn.getLastSignedInAccount(context)?.id }
+            .getOrNull()?.takeIf { it.isNotBlank() }
+        if (googleId != null) return googleId
+        val prefs = encrypted(context) ?: return null
+        return prefs.getString("remembered_google_id", null)?.takeIf { it.isNotBlank() }
+            ?: prefs.getString("user_id", null)?.takeIf { it.isNotBlank() }
+            ?: "user_default"
+    }
 
     fun key(owner: String): String = "$PREFIX$owner"
 
@@ -149,6 +178,67 @@ object OnboardingDraft {
                 token, entry.questionId, entry.questionVersion, entry.answer ?: "",
             )
             remove(context, owner, entry.questionId)
+        }
+        true
+    }
+
+    /**
+     * Seaux locaux orphelins (v17/Y3) : entrées écrites sans compte
+     * (`user_default`, ancien id local) alors qu'un compte est désormais
+     * connecté. Lecture seule, aucun envoi — la décision appartient à
+     * l'utilisateur (proposition explicite), jamais à un transfert silencieux.
+     */
+    suspend fun anonymousPendingBuckets(
+        context: Context,
+    ): List<Pair<String, Int>> = dataMutex.withLock {
+        val prefs = encrypted(context) ?: return@withLock emptyList()
+        val current = owner(context)
+        val candidates = listOfNotNull(
+            "user_default",
+            prefs.getString("user_id", null)?.takeIf { it.isNotBlank() },
+        ).distinct()
+        candidates
+            .filter { it != current }
+            .mapNotNull { ownerId ->
+                val count = read(prefs, ownerId).size
+                if (count > 0) ownerId to count else null
+            }
+    }
+
+    /**
+     * Transfère les entrées d'un seau anonyme vers le compte connecté
+     * (consentement explicite recueilli par l'appelant). Revérifie le
+     * compte courant avant chaque envoi ; retire chaque entrée du seau
+     * source seulement après envoi réussi. Une exception réseau remonte :
+     * les entrées restantes restent dans le seau source.
+     */
+    suspend fun transferToAccount(
+        context: Context,
+        sourceOwner: String,
+        token: String,
+    ): Boolean = flushMutex.withLock {
+        val currentOwner = owner(context) ?: return@withLock false
+        if (sourceOwner == currentOwner) return@withLock false
+        val prefs = encrypted(context) ?: return@withLock false
+        val queued = dataMutex.withLock { read(prefs, sourceOwner) }
+        if (queued.isEmpty()) return@withLock true
+        val repository = AxonysRepository()
+        for (entry in queued) {
+            if (owner(context) != currentOwner) return@withLock false
+            repository.putOnboardingAnswer(
+                token, entry.questionId, entry.questionVersion, entry.answer ?: "",
+            )
+            dataMutex.withLock {
+                val remaining = OnboardingDraftLogic.remove(read(prefs, sourceOwner), entry.questionId)
+                if (remaining.isEmpty()) {
+                    prefs.edit().remove(key(sourceOwner)).commit()
+                } else {
+                    prefs.edit().putString(
+                        key(sourceOwner),
+                        OnboardingDraftLogic.encode(remaining, gson),
+                    ).commit()
+                }
+            }
         }
         true
     }

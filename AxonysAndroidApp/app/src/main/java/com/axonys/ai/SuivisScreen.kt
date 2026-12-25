@@ -43,9 +43,10 @@ fun SuivisScreen(
     onOpenChatProposal: (String) -> Unit = {},
     onDismiss: () -> Unit
 ) {
-    var segment by remember(initialSegment) { mutableStateOf(initialSegment.coerceIn(0, 1)) }
+    var segment by remember(initialSegment) { mutableStateOf(initialSegment.coerceIn(0, 2)) }
     val activeMonitors = viewModel.monitors.count { it.status == "active" }
     val activeWatches = viewModel.webWatches.count { it.status == "active" }
+    val activeSkills = viewModel.userSkills.count { it.status == "active" }
     // Compteurs honnêtes pendant le chargement (pas de « 0 actif » trompeur).
     val loading = (viewModel.monitorsLoading || viewModel.webWatchesLoading) &&
         viewModel.monitors.isEmpty() && viewModel.webWatches.isEmpty()
@@ -64,6 +65,7 @@ fun SuivisScreen(
             SuivisHeader(
                 activeMonitors = activeMonitors,
                 activeWatches = activeWatches,
+                activeSkills = activeSkills,
                 loading = loading,
                 segment = segment,
                 onSegment = { segment = it },
@@ -80,10 +82,10 @@ fun SuivisScreen(
                     .windowInsetsPadding(WindowInsets.ime.exclude(WindowInsets.navigationBars))
                     .verticalScroll(scrollState)
             ) {
-                if (segment == 0) {
-                    MonitorsSection(viewModel)
-                } else {
-                    WebWatchSection(viewModel, onOpenChatProposal)
+                when (segment) {
+                    0 -> MonitorsSection(viewModel, onOpenChatProposal)
+                    1 -> WebWatchSection(viewModel, onOpenChatProposal)
+                    else -> SkillsSection(viewModel, onOpenChatProposal)
                 }
                 Spacer(modifier = Modifier.height(AxonysSpacing.xl))
             }
@@ -96,6 +98,7 @@ fun SuivisScreen(
 fun SuivisHeader(
     activeMonitors: Int,
     activeWatches: Int,
+    activeSkills: Int = 0,
     loading: Boolean,
     segment: Int,
     onSegment: (Int) -> Unit,
@@ -106,14 +109,15 @@ fun SuivisHeader(
             title = "Suivis",
             subtitle = if (loading) "Chargement des suivis…"
             else "$activeMonitors moniteur${if (activeMonitors > 1) "s" else ""} · " +
-                "$activeWatches veille${if (activeWatches > 1) "s" else ""} actifs.",
+                "$activeWatches veille${if (activeWatches > 1) "s" else ""} · " +
+                "$activeSkills routine${if (activeSkills > 1) "s" else ""} actifs.",
             modifier = Modifier.weight(1f)
         )
         TextButton(onClick = onDismiss) { Text("Fermer") }
     }
     Spacer(modifier = Modifier.height(AxonysSpacing.sm))
     AxonysSegment(
-        options = listOf("Moniteurs", "Veilles"),
+        options = listOf("Moniteurs", "Veilles", "Routines"),
         selected = segment,
         onSelect = onSegment
     )

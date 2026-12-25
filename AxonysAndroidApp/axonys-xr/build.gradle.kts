@@ -16,11 +16,17 @@ android {
             load(secretsFile.inputStream())
         }
     }
+    // Configuration publique uniquement : l'identité est vérifiée par le
+    // backend, aucun secret n'est injecté dans la bibliothèque XR.
+    val xrServerUrl = (project.findProperty("axonysServerUrl") as String?)
+        ?: secrets.getProperty("SERVER_URL")
+        ?: "https://axonysai.duckdns.org/"
 
     defaultConfig {
         minSdk = 31
         
-        buildConfigField("String", "GEMINI_API_KEY", "\"${secrets.getProperty("GEMINI_API_KEY") ?: ""}\"")
+        buildConfigField("String", "GOOGLE_CLIENT_ID", "\"${secrets.getProperty("GOOGLE_CLIENT_ID") ?: ""}\"")
+        buildConfigField("String", "AXONYS_BASE_URL", "\"$xrServerUrl\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -67,6 +73,7 @@ dependencies {
     implementation(libs.androidx.security.crypto)
     implementation(libs.androidx.compose.material.icons.extended)
     testImplementation(libs.junit)
+    testImplementation(libs.kotlinx.coroutines.test)
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
     androidTestImplementation(libs.androidx.espresso.core)

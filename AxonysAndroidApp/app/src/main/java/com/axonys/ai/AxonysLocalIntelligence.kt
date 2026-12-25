@@ -248,7 +248,7 @@ class AxonysLocalIntelligence(
 
         if (LocalQueryIntent.asksForPersonalLocation(prompt)) {
             val result = executeToolDirectly("get_location", emptyMap(), userId, allowRemoteContext, googleToken)
-            emit("D'après vos capteurs de position intégrés, vous vous situez à l'adresse suivante : $result.")
+            emit("D'après tes capteurs de position intégrés, tu te trouves à l'adresse suivante : $result.")
             return@flow
         }
 

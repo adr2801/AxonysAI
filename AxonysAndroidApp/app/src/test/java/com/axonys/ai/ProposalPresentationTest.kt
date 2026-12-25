@@ -2,6 +2,7 @@ package com.axonys.ai
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.Instant
@@ -265,5 +266,90 @@ class ProposalPresentationTest {
         assertEquals("axon-pending", latestPendingDecisionId(visibleMessages))
         assertEquals(0, awaitingDecisionCount(emptyList()))
         assertEquals(null, latestPendingDecisionId(emptyList()))
+    }
+
+    @Test
+    fun sourceIsAlwaysHumanReadable() {
+        assertEquals(
+            "Gmail",
+            proposalSourceLabel("email_follow_up", mapOf("source" to "gmail"))
+        )
+        assertEquals(
+            "Google Calendar",
+            proposalSourceLabel("calendar_agenda_prep")
+        )
+        assertEquals(
+            "Veille web",
+            proposalSourceLabel("web_digest")
+        )
+        assertEquals(
+            "Gmail",
+            proposalSourceLabel("event_suggestion", mapOf("email_action" to "report"))
+        )
+        // Source inconnue : jamais d'identifiant technique à l'écran.
+        assertEquals(
+            "Axonys",
+            proposalSourceLabel("mystery_type", mapOf("source" to "internal_source"))
+        )
+    }
+
+    @Test
+    fun undoFollowsTheServerFlagAndFallsBackConservatively() {
+        assertTrue(proposalCanUndo("task_breakdown", "completed", true))
+        assertFalse(proposalCanUndo("task_breakdown", "completed", false))
+        assertFalse(proposalCanUndo("task_breakdown", "awaiting_confirmation", true))
+        assertTrue(proposalCanUndo("commitment_follow_up", "accepted", null))
+        assertTrue(proposalCanUndo("email_follow_up", "completed", null))
+        assertFalse(proposalCanUndo("calendar_agenda_prep", "completed", null))
+    }
+
+    @Test
+    fun confirmLabelMatchesThePreparedState() {
+        assertEquals("Préparer les étapes", proposalConfirmLabel("task_breakdown", isAxon = false))
+        assertEquals(
+            "Ajouter ces tâches",
+            proposalConfirmLabel("task_breakdown", isAxon = false, hasPreparedPlan = true)
+        )
+        assertEquals(
+            "Créer le brouillon",
+            proposalConfirmLabel("email_follow_up", isAxon = false, hasPreparedDraft = true)
+        )
+        assertEquals("C’est fait", proposalConfirmLabel("commitment_follow_up", isAxon = false))
+        // AXON non préparé : le bouton primaire ouvre le formulaire de
+        // confirmation — le libellé doit le dire (jamais « Voir les détails »,
+        // qui laissait croire à un simple affichage sans effet).
+        assertEquals("Remplir pour confirmer", proposalConfirmLabel("global:create_task:v1", true))
+        assertEquals(
+            "Confirmer",
+            proposalConfirmLabel("global:create_task:v1", true, hasPreparedArguments = true)
+        )
+    }
+
+    @Test
+    fun triageFilterBadgeDetecteRejected() {
+        val args = mapOf("local_triage_decision" to "rejected")
+        assertTrue(isTriageFiltered(args))
+        assertEquals("Masquée par le triage local", triageFilterBadge(args))
+    }
+
+    @Test
+    fun triageFilterBadgeAvecScore() {
+        val args = mapOf("local_triage_decision" to "rejected", "local_triage_score" to "0.3")
+        assertTrue(isTriageFiltered(args))
+        assertEquals("Masquée par le triage local · pertinence 30 %", triageFilterBadge(args))
+    }
+
+    @Test
+    fun triageFilterBadgeAbsentSiPasRejected() {
+        val args = mapOf("local_triage_decision" to "accepted")
+        assertFalse(isTriageFiltered(args))
+        assertNull(triageFilterBadge(args))
+    }
+
+    @Test
+    fun triageFilterBadgeAbsentSiChampManquant() {
+        val args = mapOf<String, Any?>("other" to "value")
+        assertFalse(isTriageFiltered(args))
+        assertNull(triageFilterBadge(args))
     }
 }

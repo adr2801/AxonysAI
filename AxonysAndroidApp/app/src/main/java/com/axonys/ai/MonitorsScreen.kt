@@ -1,5 +1,7 @@
 package com.axonys.ai
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -7,11 +9,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
@@ -28,6 +32,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.axonys.ai.ui.components.AxonysCaption
@@ -70,11 +76,28 @@ private fun monitorKindLabel(kind: String): String = when (kind) {
 /** Refonte — section Moniteurs du Suivis : 100 % système, sans ViewModel
  *  dans les lignes (captures Paparazzi directes). */
 @Composable
-fun MonitorsSection(viewModel: MainViewModel) {
+fun MonitorsSection(viewModel: MainViewModel, onOpenChatProposal: (String) -> Unit = {}) {
     var showCreate by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<MonitorItem?>(null) }
+    var historyFor by remember { mutableStateOf<MonitorItem?>(null) }
 
-    LaunchedEffect(Unit) { viewModel.loadMonitors() }
+    LaunchedEffect(Unit) { viewModel.loadMonitors(); viewModel.refreshFollowRuns() }
+
+    historyFor?.let { target ->
+        LaunchedEffect(target.id) { viewModel.loadFollowHistory("monitor", target.id) }
+        val historyKey = "monitor:${target.id}"
+        FollowRunHistoryDialog(
+            title = "Passages — ${monitorFilterLabel(target)}",
+            runs = if (viewModel.followHistoryKey == historyKey) {
+                viewModel.followHistoryRuns
+            } else viewModel.followHistory("monitor", target.id),
+            loading = viewModel.followHistoryKey == historyKey && viewModel.followHistoryLoading,
+            error = if (viewModel.followHistoryKey == historyKey) viewModel.followHistoryError else null,
+            onRetry = { viewModel.loadFollowHistory("monitor", target.id) },
+            onLaunchNow = { viewModel.runFollowNow("monitor", target.id) },
+            onDismiss = { historyFor = null }
+        )
+    }
 
     if (pendingDelete != null) AxonysDialog(
         title = "Supprimer ce moniteur ?",
@@ -117,12 +140,20 @@ fun MonitorsSection(viewModel: MainViewModel) {
             else -> {
                 viewModel.monitors.forEach { item ->
                     key(item.id) {
+                        LaunchedEffect(item.id) { viewModel.ensureLastFollowRun("monitor", item.id) }
                         MonitorRow(
                             item = item,
                             busy = viewModel.monitorPendingId == item.id,
                             onResume = { viewModel.setMonitorStatus(item.id, "active") },
                             onPause = { viewModel.setMonitorStatus(item.id, "paused") },
-                            onDelete = { pendingDelete = item }
+                            onDelete = { pendingDelete = item },
+                            lastRun = viewModel.lastFollowRun("monitor", item.id),
+                            runBusy = viewModel.followRunPendingRef == item.id,
+                            onRunNow = { viewModel.runFollowNow("monitor", item.id) },
+                            onHistory = { historyFor = item },
+                            bilanEnabled = viewModel.followBilanEnabled,
+                            consecutiveErrors = viewModel.consecutiveFollowErrors("monitor", item.id),
+                            onOpenProposal = onOpenChatProposal
                         )
                     }
                 }
@@ -150,6 +181,285 @@ fun MonitorsSection(viewModel: MainViewModel) {
     }
 }
 
+/** Libellé + ton d'un statut de passage de suivi (journal unifié 083). */
+fun followRunStatusLabel(status: String, bilanReason: String? = null): String = when {
+    status == "new" -> "Nouveau"
+    status == "error" -> "Erreur"
+    // État distinct du brief mesurable : sources inchangées = aucun appel modèle.
+    bilanReason == "UNCHANGED" -> "Inchangé"
+    else -> "Rien de nouveau"
+}
+
+/** Compteurs mesurables d'un passage, ou null s'il n'y a rien à compter. */
+fun followCountersLabel(run: FollowRunItem): String? {
+    val parts = mutableListOf<String>()
+    if (run.seen_count > 0) parts += "${run.seen_count} vu(s)"
+    if (run.new_count > 0) parts += "${run.new_count} nouveau(x)"
+    if (!run.proposal_id.isNullOrBlank()) parts += "1 proposition créée"
+    return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
+}
+
+/** Bilan avec ses URLs en liens cliquables (sources citées, brief mesurable). */
+@Composable
+private fun linkedBilanText(bilan: String) {
+    val linkColor = MaterialTheme.colorScheme.primary
+    val annotated = remember(bilan, linkColor) {
+        androidx.compose.ui.text.buildAnnotatedString {
+            var cursor = 0
+            val urlPattern = Regex("https?://[^\\s)\\]]+")
+            urlPattern.findAll(bilan).forEach { match ->
+                append(bilan.substring(cursor, match.range.first))
+                pushLink(androidx.compose.ui.text.LinkAnnotation.Url(match.value))
+                withStyle(
+                    androidx.compose.ui.text.SpanStyle(
+                        color = linkColor,
+                        textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline
+                    )
+                ) { append(match.value) }
+                pop()
+                cursor = match.range.last + 1
+            }
+            append(bilan.substring(cursor))
+        }
+    }
+    Text(annotated, style = MaterialTheme.typography.bodySmall)
+}
+
+/** Coût et durée secondaires d'un bilan (jamais en titre). */
+fun followBilanMetaLabel(run: FollowRunItem): String? {
+    val parts = mutableListOf<String>()
+    run.bilan_model?.takeIf { it.isNotBlank() }?.let { parts += it }
+    run.bilan_duration_ms?.takeIf { it > 0 }?.let { parts += "${it / 1000} s" }
+    run.bilan_cost_usd?.takeIf { it > 0 }?.let { parts += "%.4f $".format(it) }
+    return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
+}
+
+fun followRunStatusTone(status: String): AxonysTone = when (status) {
+    "new" -> AxonysTone.Success
+    "error" -> AxonysTone.Error
+    else -> AxonysTone.Neutral
+}
+
+/**
+ * Ligne « dernier passage » d'une carte de suivi : résultat consultable
+ * (statut explicite, résumé, heure relative) au lieu de la seule
+ * configuration — « rien de nouveau » est un résultat rassurant explicite.
+ */
+@Composable
+fun FollowRunLine(
+    lastRun: FollowRunItem?,
+    running: Boolean,
+    onRunNow: () -> Unit,
+    onHistory: () -> Unit,
+    bilanEnabled: Boolean? = null,
+    consecutiveErrors: Int = 0,
+    onOpenProposal: ((String) -> Unit)? = null
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(AxonysSpacing.xs)) {
+        if (lastRun != null) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                AxonysStatusChip(
+                    text = followRunStatusLabel(lastRun.status, lastRun.bilan_fallback_reason),
+                    tone = followRunStatusTone(lastRun.status)
+                )
+                Spacer(modifier = Modifier.width(AxonysSpacing.xs))
+                followCountersLabel(lastRun)?.let { counters ->
+                    Text(
+                        counters,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+            // Compte rendu complet sur la carte (brief mesurable) : jamais le
+            // résumé tronqué seul quand un bilan existe.
+            val bilan = lastRun.bilan_text?.takeIf { it.isNotBlank() }
+            if (bilan != null) {
+                linkedBilanText(bilan)
+                followBilanMetaLabel(lastRun)?.let { meta ->
+                    AxonysCaption(text = "Bilan IA · $meta")
+                }
+            } else {
+                // Jamais un vide : raison humaine persistée, sinon résumé relu.
+                val reasonLabel = bilanAbsenceReasonLabel(lastRun.bilan_fallback_reason)
+                if (reasonLabel != null) {
+                    Text(reasonLabel, style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium)
+                } else if (lastRun.summary.isBlank()) {
+                    Text("Pas de bilan pour ce passage.",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium)
+                } else if (lastRun.summary.isNotBlank()) {
+                    Text(
+                        lastRun.summary,
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (lastRun.status == "error" && !lastRun.error_code.isNullOrBlank()) {
+                    AxonysCaption(text = "Erreur : ${lastRun.error_code}")
+                }
+            }
+            if (consecutiveErrors >= 2) {
+                AxonysCaption(text = "Attention : erreurs répétées sur les derniers passages.")
+            }
+            AxonysCaption(
+                text = "Dernier passage : ${TaskDeadlineCodec.relativeLabel(lastRun.finished_at)}"
+            )
+        } else {
+            // Sixième état explicite (brief) : jamais passé n'est pas un vide.
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                AxonysStatusChip(text = "Jamais passé", tone = AxonysTone.Warning)
+                Spacer(modifier = Modifier.width(AxonysSpacing.xs))
+                Text(
+                    "Aucun passage pour l'instant — lance le premier pour voir le résultat ici.",
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+        if (bilanEnabled == false) {
+            AxonysCaption(text = "Bilan IA désactivé : résumés extractifs seulement.")
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(AxonysSpacing.sm)) {
+            AxonysOutlinedButton(
+                text = if (running) "Lancement…" else "Lancer maintenant",
+                onClick = onRunNow,
+                enabled = !running,
+                modifier = Modifier.heightIn(min = 48.dp)
+            )
+            TextButton(
+                onClick = onHistory,
+                enabled = lastRun != null,
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) { Text("Historique") }
+            val proposalId = lastRun?.proposal_id
+            if (onOpenProposal != null && !proposalId.isNullOrBlank()) {
+                TextButton(
+                    onClick = { onOpenProposal(proposalId) },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) { Text("Voir la proposition") }
+            }
+        }
+    }
+}
+
+/**
+ * Historique des 20 derniers passages d'un suivi (filtre serveur), du plus
+ * récent au plus ancien. Le compte rendu entier d'abord — jamais le résumé
+ * tronqué devant — puis le résumé extractif étiqueté comme preuve.
+ */
+@Composable
+fun FollowRunHistoryDialog(
+    title: String,
+    runs: List<FollowRunItem>,
+    onDismiss: () -> Unit,
+    loading: Boolean = false,
+    error: String? = null,
+    onRetry: (() -> Unit)? = null,
+    onLaunchNow: (() -> Unit)? = null
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(AxonysSpacing.sm)
+            ) {
+                when {
+                    loading -> Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(modifier = Modifier.heightIn(min = 24.dp))
+                        Spacer(modifier = Modifier.width(AxonysSpacing.xs))
+                        Text("Chargement de l'historique…", style = MaterialTheme.typography.bodySmall)
+                    }
+                    error != null && runs.isEmpty() -> {
+                        Text(error, style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error)
+                        if (onRetry != null) {
+                            TextButton(onClick = onRetry, modifier = Modifier.heightIn(min = 48.dp)) {
+                                Text("Réessayer")
+                            }
+                        }
+                    }
+                    runs.isEmpty() -> {
+                        Text(
+                            "Aucun passage enregistré pour ce suivi : il n'a jamais été lancé, " +
+                                "ou le journal n'a pas encore été alimenté.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        if (onLaunchNow != null) {
+                            TextButton(onClick = onLaunchNow, modifier = Modifier.heightIn(min = 48.dp)) {
+                                Text("Lancer maintenant")
+                            }
+                        }
+                    }
+                    else -> runs.forEach { run ->
+                        Column(verticalArrangement = Arrangement.spacedBy(AxonysSpacing.xs)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                AxonysStatusChip(
+                                    text = followRunStatusLabel(run.status, run.bilan_fallback_reason),
+                                    tone = followRunStatusTone(run.status)
+                                )
+                                Spacer(modifier = Modifier.width(AxonysSpacing.xs))
+                                followCountersLabel(run)?.let { counters ->
+                                    Text(counters, style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Medium)
+                                }
+                            }
+                            val bilan = run.bilan_text?.takeIf { it.isNotBlank() }
+                            if (bilan != null) {
+                                linkedBilanText(bilan)
+                                followBilanMetaLabel(run)?.let { meta ->
+                                    AxonysCaption(text = "Bilan IA · $meta")
+                                }
+                                if (run.summary.isNotBlank()) {
+                                    AxonysCaption(text = "Résumé extractif")
+                                    Text(
+                                        run.summary,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            } else {
+                                bilanAbsenceReasonLabel(run.bilan_fallback_reason)?.let { reason ->
+                                    Text(reason, style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Medium)
+                                }
+                                if (run.summary.isNotBlank()) {
+                                    Text(run.summary, style = MaterialTheme.typography.bodySmall)
+                                }
+                                if (run.status == "error") {
+                                    AxonysCaption(
+                                        text = "Erreur" +
+                                            (run.error_code?.takeIf { it.isNotBlank() }
+                                                ?.let { " : $it" } ?: "") + "."
+                                    )
+                                    if (onLaunchNow != null) {
+                                        TextButton(onClick = onLaunchNow,
+                                            modifier = Modifier.heightIn(min = 48.dp)) {
+                                            Text("Réessayer")
+                                        }
+                                    }
+                                }
+                            }
+                            AxonysCaption(
+                                text = TaskDeadlineCodec.display(run.finished_at ?: run.started_at ?: "")
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Fermer")
+            }
+        }
+    )
+}
+
 /** Ligne moniteur pure : pastille système, actions bornées. */
 @Composable
 fun MonitorRow(
@@ -157,7 +467,14 @@ fun MonitorRow(
     busy: Boolean,
     onResume: () -> Unit,
     onPause: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    lastRun: FollowRunItem? = null,
+    runBusy: Boolean = false,
+    onRunNow: () -> Unit = {},
+    onHistory: () -> Unit = {},
+    bilanEnabled: Boolean? = null,
+    consecutiveErrors: Int = 0,
+    onOpenProposal: ((String) -> Unit)? = null
 ) {
     val paused = item.status == "paused"
     AxonysCard {
@@ -176,6 +493,15 @@ fun MonitorRow(
             }
             Text(monitorFilterLabel(item), style = MaterialTheme.typography.bodySmall)
             AxonysCaption(text = "Tous les ${item.spec.interval_minutes} min.")
+            FollowRunLine(
+                lastRun = lastRun,
+                running = runBusy,
+                onRunNow = onRunNow,
+                onHistory = onHistory,
+                bilanEnabled = bilanEnabled,
+                consecutiveErrors = consecutiveErrors,
+                onOpenProposal = onOpenProposal
+            )
             Row(horizontalArrangement = Arrangement.spacedBy(AxonysSpacing.sm)) {
                 if (paused) {
                     AxonysOutlinedButton(text = "Reprendre", onClick = onResume, enabled = !busy)
@@ -255,6 +581,170 @@ fun MonitorCreateForm(
                 )
                 TextButton(onClick = onCancel) { Text("Annuler") }
             }
+        }
+    }
+}
+
+private fun skillStatusLabel(skill: UserSkill): String = when (skill.status) {
+    "active" -> "Active"
+    "paused" -> "En pause"
+    "draft" -> if (skill.dry_run) "Brouillon (à simuler)" else "Brouillon"
+    "disabled" -> "Désactivée"
+    else -> skill.status
+}
+
+/**
+ * Routines (skills) : liste réelle branchée sur les actions ViewModel
+ * existantes (création par description avec simulation automatique,
+ * simulation à la demande, activation/pause). Avant, le tiroir
+ * « Routines actives » menait aux Réglages sans aucune liste visible.
+ */
+@Composable
+fun SkillsSection(viewModel: MainViewModel, onOpenChatProposal: (String) -> Unit = {}) {
+    var showCreate by remember { mutableStateOf(false) }
+    var description by remember { mutableStateOf("") }
+    var historyFor by remember { mutableStateOf<UserSkill?>(null) }
+    LaunchedEffect(Unit) { viewModel.refreshUserSkills(); viewModel.refreshFollowRuns() }
+    historyFor?.let { target ->
+        LaunchedEffect(target.id) { viewModel.loadFollowHistory("skill", target.id) }
+        val historyKey = "skill:${target.id}"
+        FollowRunHistoryDialog(
+            title = "Passages — ${target.name}",
+            runs = if (viewModel.followHistoryKey == historyKey) {
+                viewModel.followHistoryRuns
+            } else viewModel.followHistory("skill", target.id),
+            loading = viewModel.followHistoryKey == historyKey && viewModel.followHistoryLoading,
+            error = if (viewModel.followHistoryKey == historyKey) viewModel.followHistoryError else null,
+            onRetry = { viewModel.loadFollowHistory("skill", target.id) },
+            onLaunchNow = { viewModel.runFollowNow("skill", target.id) },
+            onDismiss = { historyFor = null }
+        )
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(AxonysSpacing.sm)) {
+        Text(
+            "Tes routines travaillent en arrière-plan et préparent des propositions à relire — aucune action externe sans ta confirmation.",
+            style = MaterialTheme.typography.bodySmall
+        )
+        viewModel.skillDryRunPreview?.let { preview ->
+            AxonysCard {
+                Text("Aperçu de simulation : $preview", style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        if (viewModel.userSkills.isEmpty()) {
+            // Phase 9 (§12) : même état vide que les deux segments sœurs
+            // (Moniteurs, Veilles), dans une boîte bornée (section, pas
+            // plein écran) avec son action de création.
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(280.dp)
+            ) {
+                AxonysEmptyState(
+                    title = "Aucune routine",
+                    subtitle = "Tes routines travaillent en arrière-plan et préparent des propositions à relire.",
+                    actionLabel = "Nouvelle routine",
+                    onAction = { showCreate = true }
+                )
+            }
+        }
+        viewModel.userSkills.forEach { skill ->
+            LaunchedEffect(skill.id) { viewModel.ensureLastFollowRun("skill", skill.id) }
+            val busy = viewModel.skillPendingId == skill.id
+            AxonysCard {
+                Column(verticalArrangement = Arrangement.spacedBy(AxonysSpacing.xs)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            skill.name,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        AxonysStatusChip(
+                            text = skillStatusLabel(skill),
+                            tone = if (skill.status == "active") AxonysTone.Info else AxonysTone.Neutral
+                        )
+                    }
+                    Text(skill.description, style = MaterialTheme.typography.bodySmall)
+                    skill.next_run_at?.let { next ->
+                        AxonysCaption(text = "Prochaine exécution : ${TaskDeadlineCodec.display(next)}")
+                    }
+                    // Récap exact relu avant activation (déclencheur, sources,
+                    // actions, arrêt) : l’activation reste un geste explicite.
+                    skillRecapLines(skill).forEach { line ->
+                        AxonysCaption(text = line)
+                    }
+                    FollowRunLine(
+                        lastRun = viewModel.lastFollowRun("skill", skill.id),
+                        running = viewModel.followRunPendingRef == skill.id,
+                        onRunNow = { viewModel.runFollowNow("skill", skill.id) },
+                        onHistory = { historyFor = skill },
+                        bilanEnabled = viewModel.followBilanEnabled,
+                        consecutiveErrors = viewModel.consecutiveFollowErrors("skill", skill.id),
+                        onOpenProposal = onOpenChatProposal
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(AxonysSpacing.sm)) {
+                        AxonysOutlinedButton(
+                            text = "Simuler",
+                            onClick = { viewModel.dryRunUserSkill(skill.id) },
+                            enabled = viewModel.skillPendingId == null,
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        )
+                        if (skill.status == "active") {
+                            AxonysOutlinedButton(
+                                text = "Pause",
+                                onClick = { viewModel.setUserSkillStatus(skill.id, "paused") },
+                                enabled = !busy,
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            )
+                        } else {
+                            AxonysOutlinedButton(
+                                text = "Activer",
+                                onClick = { viewModel.setUserSkillStatus(skill.id, "active") },
+                                enabled = viewModel.skillPendingId == null,
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        if (showCreate) {
+            AxonysCard {
+                Column(verticalArrangement = Arrangement.spacedBy(AxonysSpacing.sm)) {
+                    Text("Nouvelle routine", fontWeight = FontWeight.SemiBold)
+                    OutlinedTextField(
+                        value = description,
+                        onValueChange = { description = it.take(500) },
+                        label = { Text("Décris la routine (12 caractères min)") },
+                        modifier = Modifier.fillMaxWidth(),
+                        minLines = 2,
+                        maxLines = 4
+                    )
+                    AxonysCaption(text = "Elle est créée en brouillon puis simulée automatiquement ; l’activation reste ton choix.")
+                    Row(horizontalArrangement = Arrangement.spacedBy(AxonysSpacing.sm)) {
+                        AxonysPrimaryButton(
+                            text = if (viewModel.skillPendingId == "create") "Création…" else "Créer et simuler",
+                            onClick = {
+                                viewModel.createUserSkill(description)
+                                description = ""
+                                showCreate = false
+                            },
+                            enabled = viewModel.skillPendingId == null && description.trim().length >= 12,
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        )
+                        TextButton(
+                            onClick = { showCreate = false },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) { Text("Annuler") }
+                    }
+                }
+            }
+        } else {
+            AxonysPrimaryButton(
+                text = "Nouvelle routine",
+                onClick = { showCreate = true },
+                modifier = Modifier.heightIn(min = 48.dp)
+            )
         }
     }
 }

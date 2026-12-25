@@ -1,20 +1,44 @@
 package com.axonys.ai
 
+import androidx.compose.ui.zIndex
+
 import android.graphics.Color as AndroidColor
+import android.Manifest
+import android.content.pm.PackageManager
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import android.util.Log
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.*
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.zIndex
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -22,6 +46,7 @@ import androidx.compose.material.icons.filled.Assessment
 
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
@@ -80,7 +105,20 @@ fun SidebarDestinationRow(
         shape = RoundedCornerShape(AxonysRadii.row),
         color = if (selected) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent,
         border = if (selected) androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline) else null,
-        modifier = Modifier.fillMaxWidth().padding(vertical = 1.dp)
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 1.dp)
+            // Même contrat TalkBack que la barre du bas : rôle d'onglet +
+            // état sélectionné annoncé (Phase 9 reste).
+            .semantics(mergeDescendants = true) {
+                role = Role.Tab
+                this.selected = selected
+                contentDescription = if (badgeCount > 0) {
+                    "$label, $badgeCount en attente"
+                } else {
+                    label
+                }
+            }
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
@@ -103,6 +141,7 @@ fun SidebarDestinationRow(
             Spacer(modifier = Modifier.width(AxonysSpacing.sm))
             Text(
                 label,
+                softWrap = true,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                 color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall,
@@ -171,6 +210,44 @@ fun SidebarSectionHeader(
     }
 }
 
+/**
+ * Fournisseur de CETTE conversation : puce compacte sous le nom, menu
+ * déroulant fermé. Le choix est persisté côté serveur pour ce fil seul
+ * (jamais pour les autres conversations ni les tâches de fond).
+ */
+@Composable
+internal fun ThreadProviderChip(
+    currentProvider: String?,
+    onSelect: (String?) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        TextButton(onClick = { expanded = true }) {
+            Text(
+                "Fournisseur : ${threadProviderLabel(currentProvider)}",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Icon(
+                Icons.Filled.KeyboardArrowDown,
+                contentDescription = "Choisir le fournisseur de cette conversation",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            threadProviderOptions().forEach { (value, label) ->
+                DropdownMenuItem(
+                    text = { Text(if (value == currentProvider) "$label ✓" else label) },
+                    onClick = {
+                        expanded = false
+                        onSelect(value)
+                    }
+                )
+            }
+        }
+    }
+}
+
 @OptIn(
     ExperimentalMaterial3Api::class,
     ExperimentalFoundationApi::class
@@ -179,15 +256,46 @@ fun SidebarSectionHeader(
 fun AxonysScreen(
     viewModel: MainViewModel = viewModel(),
     onPickImage: ((Uri) -> Unit) -> Unit,
+    onTakePhoto: ((Uri) -> Unit) -> Unit = {},
+    onPickDocument: () -> Unit = {},
     modifier: Modifier = Modifier,
     // Navigation globale : la sidebar pilote le pager parent (plus de barre basse).
     onNavigateToPage: (Int) -> Unit = {}
 ) {
     var input by remember { mutableStateOf("") }
     var selectedImageUri by remember { mutableStateOf<Uri?>(null) }
+    var selectedDocument by remember { mutableStateOf<ImportedDocument?>(null) }
+
+    var editingEmailDraft by remember { mutableStateOf<Pair<String, String>?>(null) }
+
+    editingEmailDraft?.let { (proposalId, initialText) ->
+        com.axonys.ai.ui.components.EmailDraftEditDialog(
+            initialText = initialText,
+            onDismiss = { editingEmailDraft = null },
+            onSave = { text ->
+                viewModel.performProposalAction(
+                    proposalId, "edit", mapOf("draft_preview" to text))
+                editingEmailDraft = null
+            }
+        )
+    }
+
+    LaunchedEffect(viewModel.pendingImportedDocument) {
+        viewModel.pendingImportedDocument?.let { document ->
+            selectedDocument = document
+            viewModel.consumePendingImportedDocument()
+        }
+    }
     
     val context = LocalContext.current
     val listState = rememberLazyListState()
+
+    LaunchedEffect(viewModel.pendingSharedCapturePrompt) {
+        viewModel.pendingSharedCapturePrompt?.let { draft ->
+            input = draft
+            viewModel.clearPendingSharedCapturePrompt()
+        }
+    }
 
     LaunchedEffect(viewModel.currentThreadId) {
         if (viewModel.currentThreadId == "main") viewModel.refreshAgentActivity()
@@ -204,6 +312,22 @@ fun AxonysScreen(
             onResult = { recognizedText -> input = recognizedText },
             onPartialResult = { recognizedText -> input = recognizedText }
         )
+    }
+
+    // Voix de l'identité du compte (plan ambitieux) : appliquée dès qu'elle
+    // change, avec repli propre sur la voix système par défaut.
+    LaunchedEffect(viewModel.identity) {
+        voiceAssistant.applyVoice(
+            viewModel.identity.voice_name,
+            viewModel.identity.voice_rate.toFloat(),
+            viewModel.identity.voice_pitch.toFloat()
+        )
+    }
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) voiceAssistant.startListening()
     }
 
     DisposableEffect(Unit) { onDispose { voiceAssistant.destroy() } }
@@ -248,7 +372,8 @@ fun AxonysScreen(
         lastMessageLength
     ) {
         val messages = viewModel.chatVisibleMessages
-        if (viewModel.pendingChatProposalFocusId != null) {
+        if (viewModel.pendingChatProposalFocusId != null ||
+            viewModel.pendingChatProactiveFocusId != null) {
             lastKnownSize = messages.size
             lastThread = threadId
             arrivedAtBottom = true
@@ -328,55 +453,159 @@ fun AxonysScreen(
     }
 
     val threadColor = viewModel.threadColor
+    val messageLayer = rememberGraphicsLayer()
+    val blurLayer = rememberGraphicsLayer()
+    val density = LocalDensity.current
+    var headerHeight by remember { mutableIntStateOf(0) }
+    var slotHeight by remember { mutableIntStateOf(0) }
+    var headerPosition by remember { mutableStateOf(Offset.Zero) }
+    var listPosition by remember { mutableStateOf(Offset.Zero) }
+    val blurRadius = with(density) { 24.dp.toPx() }
+    val fadeHeight = with(density) { 48.dp.toPx() }
+    val blurEffect = remember(blurRadius) { BlurEffect(blurRadius, blurRadius, TileMode.Decal) }
+    val headerTint = MaterialTheme.colorScheme.background
+    SideEffect { blurLayer.renderEffect = blurEffect }
 
     // Fond figé (ex-dérive 40 s) : même halo, zéro recomposition par frame.
-    val backgroundOffset = 400f
 
     Box(modifier = modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Column(modifier = Modifier.fillMaxSize()) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surface)
                     .statusBarsPadding()
-                    // Bandeau compact : le bouton 40dp donne déjà la hauteur
-                    // tactile, pas besoin de 10dp de marge en plus.
-                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .zIndex(1f)
+                    .onSizeChanged { headerHeight = it.height }
+                    .onGloballyPositioned { headerPosition = it.positionInRoot() }
+                    .drawWithContent {
+                        // Le flou et la teinte s’estompent sur les derniers 48 dp.
+                        // Le contenu du bandeau reste net au-dessus du fondu.
+                        val fadeStart = (size.height - fadeHeight).coerceAtLeast(0f)
+                        if (size.height > 0f) {
+                            if (blurLayer.size.width > 0) {
+                                val canvas = drawContext.canvas
+                                canvas.saveLayer(Rect(Offset.Zero, size), Paint())
+                                clipRect { drawLayer(blurLayer) }
+                                drawRect(
+                                    brush = Brush.verticalGradient(
+                                        colors = listOf(Color.White, Color.Transparent),
+                                        startY = fadeStart,
+                                        endY = size.height
+                                    ),
+                                    blendMode = BlendMode.DstIn
+                                )
+                                canvas.restore()
+                            }
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    colors = listOf(headerTint.copy(alpha = 0.76f), Color.Transparent),
+                                    startY = fadeStart,
+                                    endY = size.height
+                                )
+                            )
+                        }
+                        drawContent()
+                    }
+                    // La barre consomme ses taps : pas de clic invisible sur
+                    // un message fantôme dessous (les boutons internes
+                    // gardent les leurs, consommation la plus interne).
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { }
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                    .padding(bottom = 24.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    // Bouton tiroir en haut à gauche, intégré à l'en-tête —
+                    // même place sur toutes les pages (retour appareil
+                    // 18/12 : l'opérateur veut le bouton en haut, comme ici,
+                    // pas en flottant en bas des autres pages).
                     AxonysMenuButton(
                         onClick = { viewModel.showSidebar = !viewModel.showSidebar },
                         open = !viewModel.showSidebar
                     )
                     Spacer(modifier = Modifier.width(AxonysSpacing.md))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                modifier = Modifier.size(10.dp)
-                                    .background(
-                                        threadColor,
-                                        androidx.compose.foundation.shape.CircleShape
-                                    )
-                            )
-                            Spacer(modifier = Modifier.width(AxonysSpacing.sm))
-                            Text(
-                                viewModel.displayThreadName(viewModel.currentThreadId),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
+                    // En-tête : avatar central et nom centré (pas de badge posé
+                    // à gauche du nom, pas de sous-titre de statut). Le tap sur
+                    // l'avatar ouvre le centre de contrôle (affordance discrète
+                    // via le curseur et l'état du personnage). Retour appareil
+                    // 16/12 : "pas central", "sous-titre décalé", "disque dur".
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        // Présence incarnée (plan ambitieux) : l'avatar de
+                        // l'identité du compte, animé par l'état réel ;
+                        // variante d'état générée si elle existe (ex.
+                        // « working » aux écouteurs pendant un run).
+                        val headerPresence = com.axonys.ai.ui.components.deriveAvatarPresence(
+                            isListening = isListening,
+                            isThinking = viewModel.isLoading || viewModel.isModelLaunching ||
+                                viewModel.isOptimizing,
+                            isToolRunning = viewModel.isToolRunning,
+                            // Phase 4 (plan v21) : un run serveur actif (sous-agent
+                            // ou responsabilité en cours) allume aussi « working ».
+                            isAgentRunActive = com.axonys.ai.ui.components.hasActiveAgentRun(
+                                viewModel.agentRuns
+                            ) || viewModel.agentResponsibilities.any {
+                                it.status in setOf("planning", "active")
+                            },
+                            isSpeaking = isSpeaking,
+                            isWaitingDecision = viewModel.agentProposals.any {
+                                it.status == "awaiting_confirmation"
+                            } || viewModel.agentResponsibilities.any {
+                                it.status == "waiting_for_user"
+                            } || viewModel.agentRuns.any {
+                                it.status in setOf("blocked", "decision_required")
+                            },
+                            isPaused = !viewModel.cloudAgentEnabled
+                        )
+                        // Avatar central, nom dessous ; réduction douce au
+                        // défilement (17/12 : bloc énorme permanent avant).
+                        // 68 dp au repos, 44 dp dès que le fil a défilé.
+                        val headerCompact by remember(listState) {
+                            derivedStateOf {
+                                listState.firstVisibleItemIndex > 0 ||
+                                    listState.firstVisibleItemScrollOffset > 120
+                            }
+                        }
+                        val headerAvatarSize by animateDpAsState(
+                            targetValue = if (headerCompact) 44.dp else 68.dp,
+                            animationSpec = tween(240),
+                            label = "avatarEnTete"
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(headerAvatarSize)
+                                .clickable { viewModel.openOverlay(AxonysOverlay.AGENT) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            com.axonys.ai.ui.components.AxonysAvatar(
+                                identity = viewModel.identity,
+                                presence = headerPresence,
+                                size = headerAvatarSize,
+                                bitmapBytes = com.axonys.ai.ui.components.avatarArtifactForPresence(
+                                    viewModel.identity, headerPresence
+                                )?.let { viewModel.avatarBytesById[it] }
                             )
                         }
+                        Spacer(modifier = Modifier.height(AxonysSpacing.xs))
                         Text(
-                            if (viewModel.currentThreadId == "main") "SESSION PRINCIPALE" else "CANAL SPÉCIALISÉ",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
-                                letterSpacing = 0.5.sp
-                            ),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1
+                            // Phase 1 : le nom choisi est le nom partout —
+                            // sur le fil principal il remplace le titre
+                            // technique du fil.
+                            viewModel.identity.displayName,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                        )
+                        ThreadProviderChip(
+                            currentProvider = viewModel.threadProvider,
+                            onSelect = viewModel::chooseThreadProvider
                         )
                     }
                     if (viewModel.currentThreadId != "main") {
@@ -388,9 +617,34 @@ fun AxonysScreen(
                             )
                         }
                     }
+                    // Pas de pastille AgentPresence en doublon ici : l'état se
+                    // lit sur l'avatar (à gauche), et le tap sur l'avatar
+                    // ouvre le centre de contrôle (voir Box clickable ci-dessus).
                 }
             }
-            AxonysDivider()
+
+            // Phase 1 : choix d'identité proposé dans la discussion tant
+            // qu'elle est encore au défaut, jamais reproposé avant 3 jours
+            // après un « Plus tard ».
+            if (shouldShowIdentityChoiceCard(
+                    identity = viewModel.identity,
+                    identityLoaded = viewModel.identityLoaded,
+                    dismissedAtMs = viewModel.identityChoiceDismissedAtMs,
+                    nowMs = System.currentTimeMillis(),
+                    onMainThread = viewModel.currentThreadId == "main"
+                )
+            ) {
+                Surface(
+                    color = MaterialTheme.colorScheme.background,
+                    modifier = Modifier.fillMaxWidth().zIndex(1f)
+                ) {
+                    IdentityChoiceCard(
+                        onChoose = viewModel::applyIdentityChoice,
+                        onLater = viewModel::dismissIdentityChoiceCard,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                    )
+                }
+            }
 
             // Session expirée (401 systématiques) : bannière + reconnexion exigée,
             // jamais de rejouement silencieux du jeton mort.
@@ -410,7 +664,7 @@ fun AxonysScreen(
                             color = MaterialTheme.colorScheme.onErrorContainer,
                             modifier = Modifier.weight(1f)
                         )
-                        TextButton(onClick = { onNavigateToPage(3) }) { Text("Réglages") }
+                        TextButton(onClick = { onNavigateToPage(4) }) { Text("Réglages") }
                         TextButton(onClick = { viewModel.dismissAuthAlert() }) { Text("Ignorer") }
                     }
                 }
@@ -440,65 +694,205 @@ fun AxonysScreen(
                 )
             }
 
-            Box(modifier = Modifier.weight(1f)) {
-                AxonysMessageList(
-                    messages = viewModel.chatVisibleMessages, listState = listState, threadColor = threadColor,
-                    isLoading = viewModel.isLoading, isModelLoading = false, isModelLaunching = viewModel.isModelLaunching,
-                    isOptimizing = viewModel.isOptimizing, isToolRunning = viewModel.isToolRunning, isListening = isListening,
-                    isSpeaking = isSpeaking, runningToolName = viewModel.runningToolName, sentimentColor = viewModel.sentimentColor,
-                    onDeleteMessage = { viewModel.deleteMessage(it) },
-                    onEditMessage = { msg ->
-                        input = msg.text
-                        viewModel.deleteMessage(msg)
-                    },
-                    deletedMessageForUndo = viewModel.deletedMessageForUndo?.message,
-                    onUndoDeletedMessage = viewModel::restoreDeletedMessage,
-                    onPrepareProposal = { viewModel.generateStepsForProposal(it) },
-                    onRegenerateProposal = viewModel::regenerateStepsForProposal,
-                    onConfirmProposal = { proposalId ->
-                        val axonProposal = viewModel.axonProposals.firstOrNull { it.id == proposalId }
-                        if (axonProposal != null) viewModel.openAxonConfirmForm(axonProposal)
-                        else viewModel.confirmTaskBreakdownProposal(proposalId)
-                    },
-                    onDismissProposal = { proposalId ->
-                        if (viewModel.axonProposals.any { it.id == proposalId }) viewModel.dismissAxonProposal(proposalId)
-                        else viewModel.dismissAgentProposal(proposalId)
-                    },
-                    onSnoozeProposal = { proposalId, minutes ->
-                        if (viewModel.axonProposals.any { it.id == proposalId }) viewModel.snoozeAxonProposal(proposalId, minutes)
-                        else viewModel.snoozeAgentProposal(proposalId, minutes)
-                    },
-                    onFeedbackProposal = { proposalId, label ->
-                        if (viewModel.axonProposals.any { it.id == proposalId }) viewModel.feedbackAxonProposal(proposalId, label)
-                        else viewModel.sendProposalFeedback(proposalId, label)
-                    },
-                    proposalFeedbackPending = viewModel.proposalFeedbackPending,
-                    proposalFeedbackRecorded = viewModel.proposalFeedbackRecorded,
-                    onUndoProposal = viewModel::undoAgentProposal,
-                    onTypewriterComplete = { viewModel.markMessageAsRead(it) },
-                    trackedResponsibilities = viewModel.agentResponsibilities,
-                    onPauseResponsibility = { viewModel.transitionResponsibility(it, "pause") },
-                    onResumeResponsibility = { viewModel.transitionResponsibility(it, "resume") },
-                    mcpActionsEnabled = viewModel.agentMcpActionsEnabled,
-                    cloudAgentEnabled = viewModel.cloudAgentEnabled,
-                    taskRemindersEnabled = viewModel.taskRemindersEnabled,
-                    calendarPreparationEnabled = viewModel.calendarPreparationEnabled,
-                    onEntrustMessage = { viewModel.suggestAndCreateResponsibility((it.text as String?) ?: "") },
-                    preparedCalendarEvents = viewModel.preparedCalendarEvents,
-                    onPrepareCalendarEvent = { id, summary, start, end, rescheduleId ->
-                        viewModel.prepareCalendarEvent(id, summary, start, end, rescheduleEventId = rescheduleId)
-                    },
-                    onConfirmCalendarEvent = viewModel::confirmCalendarEvent,
-                    workspaceDrafts = viewModel.workspaceDrafts,
-                    draftPendingId = viewModel.draftPendingId,
-                    onConfirmDraft = viewModel::confirmWorkspaceDraft,
-                    onDiscardDraft = viewModel::discardWorkspaceDraft,
-                    onPushDraft = viewModel::pushGmailDraft,
-                    onSendDraft = viewModel::sendGmailDraft,
-                    onRetryPending = viewModel::flushPendingMessages,
-                    targetProposalId = viewModel.pendingChatProposalFocusId,
-                    onTargetProposalShown = viewModel::clearFocusedChatProposal
+            val featuredProposal = remember(
+                viewModel.agentProposals, viewModel.chatVisibleMessages
+            ) {
+                featuredChatProposal(
+                    viewModel.agentProposals,
+                    viewModel.chatVisibleMessages.mapNotNull { it.agentProposalId }.toSet(),
+                    java.time.Instant.now().toString()
                 )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                featuredProposal?.let { featured ->
+                    ProposalCard(
+                        title = proposalDisplayTitle(featured.type, featured.arguments),
+                        text = featured.arguments.proposalText("proposal_text")
+                            ?: featured.arguments.proposalText("summary"),
+                        reason = featured.arguments.proposalText("reason"),
+                        status = featured.status,
+                        pending = true,
+                        // Approbation directe seulement si le contenu est déjà
+                        // préparé côté serveur ; sinon « Modifier » prépare.
+                        confirmable = featured.hasPreparedContent(),
+                        isAxon = false,
+                        confirmEnabled = true,
+                        confirming = viewModel.confirmingActionProposalFor == featured.id,
+                        onConfirm = { viewModel.performProposalAction(featured.id, "confirm") },
+                        onEdit = when {
+                            // Consultatifs et plan terminal : pas de formulaire
+                            // AXON (404 du 13/12 soir) ; e-mail : dialogue dédié.
+                            featured.type == "terminal_plan" ||
+                                isConsultativeProposalType(featured.type) -> null
+                            featured.type == "email_follow_up" -> ({
+                                editingEmailDraft = featured.id to
+                                    (featured.arguments.proposalText("draft_preview").orEmpty())
+                            })
+                            else -> null
+                        },
+                        onSnooze = { viewModel.snoozeAgentProposal(featured.id, 60) },
+                        onDismiss = { viewModel.dismissAgentProposal(featured.id) },
+                        onAlreadyDone = { viewModel.performProposalAction(featured.id, "already_done") },
+                        resultSummary = featured.result_summary,
+                        source = proposalSourceLabel(featured.type, featured.arguments),
+                        createdAt = featured.created_at,
+                        expiresAt = featured.expires_at,
+                        reversible = featured.reversible,
+                        triageNote = viewModel.proposalTriageNote(featured),
+                        preparedPlan = if (featured.type == "terminal_plan") {
+                            featured.terminalPlanLines()
+                        } else featured.prepared_steps,
+                        preparedDraft = featured.arguments.proposalText("draft_preview"),
+                        preparedScript = featured.terminalScriptPreview(),
+                        preparedBilan = proposalBilanText(featured.arguments),
+                        feedbackRecorded = featured.id in viewModel.proposalFeedbackRecorded,
+                        feedbackPending = viewModel.proposalFeedbackPending == featured.id,
+                        onFeedback = { label -> viewModel.sendProposalFeedback(featured.id, label) },
+                        confirmLabel = proposalConfirmLabel(
+                            featured.type,
+                            false,
+                            featured.prepared_steps.isNotEmpty(),
+                            !featured.arguments.proposalText("draft_preview").isNullOrBlank()
+                        ),
+                        arguments = featured.arguments,
+                        compact = true,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
+                }
+                // Le fil s’étend sous le bandeau. Sa marge initiale garde le
+                // premier message lisible au repos.
+                Box(modifier = Modifier.weight(1f).onSizeChanged { slotHeight = it.height }) {
+                    val extendedHeight = with(density) { (slotHeight + headerHeight).toDp() }
+                    val clearance = with(density) { headerHeight.toDp() }
+                    Box(
+                        modifier = Modifier.fillMaxWidth()
+                            .wrapContentHeight(Alignment.Top, unbounded = true)
+                            .height(extendedHeight)
+                            .offset(y = -clearance)
+                            .onGloballyPositioned { listPosition = it.positionInRoot() }
+                            .drawWithContent {
+                                messageLayer.record { this@drawWithContent.drawContent() }
+                                if (headerHeight > 0 && size.width >= 1f) {
+                                    val dx = headerPosition.x - listPosition.x
+                                    val dy = headerPosition.y - listPosition.y
+                                    blurLayer.record(size = IntSize(size.width.toInt(), headerHeight)) {
+                                        translate(left = -dx, top = -dy) { drawLayer(messageLayer) }
+                                    }
+                                }
+                                drawLayer(messageLayer)
+                            }
+                    ) {
+                    AxonysMessageList(
+                        messages = viewModel.chatVisibleMessages, listState = listState, threadColor = threadColor,
+                        isLoading = viewModel.isLoading, isModelLoading = false, isModelLaunching = viewModel.isModelLaunching,
+                        isOptimizing = viewModel.isOptimizing, isToolRunning = viewModel.isToolRunning, isListening = isListening,
+                        isSpeaking = isSpeaking, runningToolName = viewModel.runningToolName, sentimentColor = viewModel.sentimentColor,
+                        onDeleteMessage = { viewModel.deleteMessage(it) },
+                        onEditMessage = { msg ->
+                            input = msg.text
+                            viewModel.deleteMessage(msg)
+                        },
+                        deletedMessageForUndo = viewModel.deletedMessageForUndo?.message,
+                        onUndoDeletedMessage = viewModel::restoreDeletedMessage,
+                        onPrepareProposal = { viewModel.generateStepsForProposal(it) },
+                        onRegenerateProposal = viewModel::regenerateStepsForProposal,
+                        onConfirmProposal = { proposalId ->
+                            val axonProposal = viewModel.axonProposals.firstOrNull { it.id == proposalId }
+                            if (axonProposal != null && axonProposal.hasPreparedArguments()) {
+                                viewModel.confirmAxonProposal(proposalId, emptyMap())
+                            } else if (axonProposal != null) {
+                                viewModel.openAxonConfirmForm(axonProposal)
+                            } else {
+                                viewModel.confirmTaskBreakdownProposal(proposalId)
+                            }
+                        },
+                        onDismissProposal = { proposalId ->
+                            if (viewModel.axonProposals.any { it.id == proposalId }) viewModel.dismissAxonProposal(proposalId)
+                            else viewModel.dismissAgentProposal(proposalId)
+                        },
+                        onEditProposal = { proposalId ->
+                            val message = viewModel.chatVisibleMessages
+                                .firstOrNull { it.agentProposalId == proposalId }
+                            val proposal = (viewModel.agentProposals + viewModel.axonProposals)
+                                .firstOrNull { it.id == proposalId }
+                            if (message?.agentProposalType == "email_follow_up" ||
+                                proposal?.type == "email_follow_up") {
+                                val initial = message?.preparedDraft
+                                    ?: proposal?.arguments?.proposalText("draft_preview").orEmpty()
+                                editingEmailDraft = proposalId to initial
+                            } else if (proposal != null) {
+                                viewModel.openAxonConfirmForm(proposal)
+                            }
+                        },
+                        onAlreadyDoneProposal = { proposalId ->
+                            if (viewModel.axonProposals.any { it.id == proposalId }) {
+                                viewModel.feedbackAxonProposal(proposalId, "already_done")
+                            } else {
+                                viewModel.performProposalAction(proposalId, "already_done")
+                            }
+                        },
+                        onSnoozeProposal = { proposalId, minutes ->
+                            if (viewModel.axonProposals.any { it.id == proposalId }) viewModel.snoozeAxonProposal(proposalId, minutes)
+                            else viewModel.snoozeAgentProposal(proposalId, minutes)
+                        },
+                        onFeedbackProposal = { proposalId, label ->
+                            if (viewModel.axonProposals.any { it.id == proposalId }) viewModel.feedbackAxonProposal(proposalId, label)
+                            else viewModel.sendProposalFeedback(proposalId, label)
+                        },
+                        proposalFeedbackPending = viewModel.proposalFeedbackPending,
+                        proposalFeedbackRecorded = viewModel.proposalFeedbackRecorded,
+                        onUndoProposal = viewModel::undoAgentProposal,
+                        onTypewriterComplete = { viewModel.markMessageAsRead(it) },
+                        trackedResponsibilities = viewModel.agentResponsibilities,
+                        onPauseResponsibility = { viewModel.transitionResponsibility(it, "pause") },
+                        onResumeResponsibility = { viewModel.transitionResponsibility(it, "resume") },
+                        onCancelResponsibility = { viewModel.transitionResponsibility(it, "cancel") },
+                        responsibilityActionPending = viewModel.responsibilityPendingId != null,
+                        mcpActionsEnabled = viewModel.agentMcpActionsEnabled,
+                        cloudAgentEnabled = viewModel.cloudAgentEnabled,
+                        taskRemindersEnabled = viewModel.taskRemindersEnabled,
+                        calendarPreparationEnabled = viewModel.calendarPreparationEnabled,
+                        onEntrustMessage = { viewModel.suggestAndCreateResponsibility((it.text as String?) ?: "") },
+                        preparedCalendarEvents = viewModel.preparedCalendarEvents,
+                        onPrepareCalendarEvent = { id, summary, start, end, rescheduleId ->
+                            viewModel.prepareCalendarEvent(id, summary, start, end, rescheduleEventId = rescheduleId)
+                        },
+                        onConfirmCalendarEvent = viewModel::confirmCalendarEvent,
+                        workspaceDrafts = viewModel.workspaceDrafts,
+                        draftPendingId = viewModel.draftPendingId,
+                        onConfirmDraft = viewModel::confirmWorkspaceDraft,
+                        onEditDraft = viewModel::updateWorkspaceDraft,
+                        onDiscardDraft = viewModel::discardWorkspaceDraft,
+                        onPushDraft = viewModel::pushGmailDraft,
+                        onSendDraft = viewModel::sendGmailDraft,
+                        onRetryPending = viewModel::flushPendingMessages,
+                        onContinueMessage = viewModel::continueInterruptedResponse,
+                        identity = viewModel.identity,
+                        avatarBytes = viewModel.identity.avatar_artifact_id
+                            ?.let { viewModel.avatarBytesById[it] },
+                        avatarBytesById = viewModel.avatarBytesById,
+                        onLoadAvatarOption = viewModel::loadAvatarBytes,
+                        onChooseAvatarOption = { _, artifactId ->
+                            // Un tap sur une miniature = activation immédiate
+                            // (même geste que l'onglet Identité) : le tour suivant
+                            // ne connaîtrait pas l'identifiant, les résultats
+                            // d'outils n'étant pas persistés dans l'historique
+                            // (recette 15/12 : le modèle redemandait la référence).
+                            viewModel.updateIdentity(
+                                viewModel.identity.copy(avatar_artifact_id = artifactId)
+                            )
+                        },
+                        onMuteProposalType = { scope ->
+                            viewModel.applyFeedbackRule(scope, "mute")
+                        },
+                        targetProposalId = viewModel.pendingChatProposalFocusId,
+                        onTargetProposalShown = viewModel::clearFocusedChatProposal,
+                        targetProactiveId = viewModel.pendingChatProactiveFocusId,
+                        onTargetProactiveShown = viewModel::markProactiveMessageShown,
+                        topContentPadding = clearance
+                    )
+                }
+                }
             }
 
             viewModel.lastUndoableAction?.let { undoAction ->
@@ -537,21 +931,86 @@ fun AxonysScreen(
                 }
             }
 
+            selectedDocument?.let { document ->
+                Surface(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(start = 12.dp)
+                    ) {
+                        Icon(
+                            Icons.Filled.Description,
+                            contentDescription = null,
+                            tint = threadColor,
+                            modifier = Modifier.size(24.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(document.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1)
+                            Text(
+                                "${document.mime} · ${(document.sizeBytes / 1024).coerceAtLeast(1)} Ko",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        IconButton(
+                            onClick = { selectedDocument = null },
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(Icons.Filled.Close, contentDescription = "Retirer le document")
+                        }
+                    }
+                }
+            }
+
             AxonysInputCapsule(
                 input = input, onInputChange = { input = it },
                 selectedImageUri = selectedImageUri, onRemoveImage = { selectedImageUri = null },
                 isLoading = viewModel.isLoading, threadColor = threadColor, currentThreadId = viewModel.currentThreadId,
                 onPickImage = { onPickImage { uri -> selectedImageUri = uri } },
-                onMicClick = { voiceAssistant.startListening() },
+                onTakePhoto = { onTakePhoto { uri -> selectedImageUri = uri } },
+                onAttachDocument = onPickDocument,
+                onStop = viewModel::cancelGeneration,
+                onMicClick = {
+                    // Phase 7 : tap pendant la dictée = couper ; pendant la
+                    // lecture = l'interrompre et dicter (barge-in).
+                    if (isListening) {
+                        voiceAssistant.stopListening()
+                    } else if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                        voiceAssistant.startListening()
+                    } else {
+                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    }
+                },
+                isListening = isListening,
+                isSpeaking = isSpeaking,
                 isAutoReadEnabled = viewModel.isAutoReadEnabled, onAutoReadToggle = { viewModel.updateAutoReadEnabled(it) },
+                hasDocument = selectedDocument != null,
                 onSend = {
-                    if (input.isNotBlank() && !viewModel.isLoading) {
+                    // Photo seule = envoi valide (17/12 : avant, un envoi
+                    // sans texte était silencieusement ignoré et la photo
+                    // n'arrivait jamais) : consigne par défaut explicite.
+                    val hasAttachment = selectedImageUri != null || selectedDocument != null
+                    if ((input.isNotBlank() || hasAttachment) && !viewModel.isLoading) {
+                        val text = input.ifBlank {
+                            when {
+                                selectedDocument?.mime?.startsWith("image/") == true ||
+                                    selectedImageUri != null -> "Décris cette photo."
+                                selectedDocument != null -> "Lis ce document joint."
+                                else -> input
+                            }
+                        }
                         userSendTrigger = System.currentTimeMillis()
-                        viewModel.sendMessage(input, selectedImageUri) { fullText ->
+                        viewModel.sendMessage(text, selectedImageUri, importedDocument = selectedDocument) { fullText ->
                             if (viewModel.isAutoReadEnabled) voiceAssistant.speak(fullText)
                         }
                         input = ""
                         selectedImageUri = null
+                        selectedDocument = null
                     }
                 }
             )
@@ -590,7 +1049,8 @@ fun AxonysDrawerPanel(
     viewModel: MainViewModel,
     threadColor: Color,
     onNavigateToPage: (Int) -> Unit,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    currentPage: Int = 1
 ) {
     AnimatedVisibility(visible = viewModel.showSidebar, enter = fadeIn(), exit = fadeOut()) {
         Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.6f)).clickable { onClose() })
@@ -635,44 +1095,57 @@ fun AxonysDrawerPanel(
                     }
                     AxonysDivider(modifier = Modifier.padding(bottom = 10.dp))
                         // Destinations : remplacent la barre de navigation basse.
+                        // Libellés alignés sur la barre basse ; sélection réelle
+                        // (audit UI v14 : fini la sélection codée en dur) ;
+                        // badges d'action seulement (les compteurs d'état — suivis
+                        // actifs, propositions — vivent sur Décisions/Suivis).
                         SidebarDestinationRow(
-                            icon = Icons.Filled.Assessment,
-                            label = "Vue d’ensemble",
-                            selected = false,
+                            icon = com.axonys.ai.ui.components.AxonysIconOverview,
+                            label = "Aujourd’hui",
+                            selected = currentPage == 0,
                             badgeCount = 0,
                             accent = threadColor,
                             onClick = { onNavigateToPage(0); onClose() }
                         )
                         SidebarDestinationRow(
-                            icon = Icons.AutoMirrored.Filled.Chat,
-                            label = "Axonys",
-                            selected = true,
-                            badgeCount = awaitingProposals,
+                            icon = com.axonys.ai.ui.components.AxonysIconSpark,
+                            label = viewModel.identity.displayName,
+                            selected = currentPage == 1,
+                            badgeCount = 0,
                             accent = threadColor,
                             onClick = { onNavigateToPage(1); onClose() }
                         )
                         SidebarDestinationRow(
-                            icon = Icons.Filled.CheckCircle,
+                            icon = com.axonys.ai.ui.components.AxonysIconFocus,
                             label = "Priorités",
-                            selected = false,
+                            selected = currentPage == 2,
                             badgeCount = 0,
                             accent = threadColor,
                             onClick = { onNavigateToPage(2); onClose() }
                         )
                         SidebarDestinationRow(
-                            icon = Icons.Filled.Settings,
+                            icon = com.axonys.ai.ui.components.AxonysIconTune,
                             label = "Réglages",
+                            selected = currentPage == 4,
+                            badgeCount = 0,
+                            accent = threadColor,
+                            // Réglages = page directe (17/12), distincte du
+                            // centre de contrôle ouvert par l'avatar.
+                            onClick = { onNavigateToPage(4); onClose() }
+                        )
+                        SidebarDestinationRow(
+                            icon = Icons.Filled.Settings,
+                            label = "Centre de contrôle",
                             selected = false,
                             badgeCount = 0,
                             accent = threadColor,
-                            onClick = { onNavigateToPage(3); onClose() }
+                            onClick = { viewModel.openOverlay(AxonysOverlay.AGENT); onClose() }
                         )
                         SidebarDestinationRow(
                             icon = Icons.Filled.Search,
                             label = "Suivis",
                             selected = false,
-                            badgeCount = viewModel.webWatches.count { it.status == "active" } +
-                                viewModel.monitors.count { it.status == "active" },
+                            badgeCount = 0,
                             accent = threadColor,
                             onClick = { viewModel.openOverlay(AxonysOverlay.SUIVIS); onClose() }
                         )
@@ -686,11 +1159,11 @@ fun AxonysDrawerPanel(
                         )
                         SidebarDestinationRow(
                             icon = Icons.Filled.LightbulbCircle,
-                            label = "Idées",
+                            label = "Idées / Rêves",
                             selected = false,
                             badgeCount = viewModel.dreamHypotheses?.hypotheses?.count { it.status == "proposed" } ?: 0,
                             accent = threadColor,
-                            onClick = { onNavigateToPage(4); onClose() }
+                            onClick = { viewModel.openOverlay(AxonysOverlay.IDEES); onClose() }
                         )
                         Spacer(modifier = Modifier.height(12.dp))
                         // Section repliable : l'Agent dort replié avec ses compteurs.
@@ -711,19 +1184,22 @@ fun AxonysDrawerPanel(
                                 label = "Décisions",
                                 countText = if (awaitingProposals == 0) "historique" else "$awaitingProposals à décider",
                                 accent = threadColor,
-                                onClick = { viewModel.openOverlay(AxonysOverlay.DECISIONS); onClose() }
+                                onClick = { viewModel.openDecisionsPage(); onClose() }
                             )
                             SidebarAgentRow(
                                 label = "Responsabilités suivies",
                                 countText = if (activeResponsibilities == 0) "aucune" else "$activeResponsibilities en cours",
                                 accent = threadColor,
-                                onClick = { onNavigateToPage(3); onClose() }
+                                onClick = { viewModel.openOverlay(AxonysOverlay.AGENT); onClose() }
                             )
                             SidebarAgentRow(
                                 label = "Routines actives",
                                 countText = if (activeSkills == 0) "aucune" else "$activeSkills actives",
                                 accent = threadColor,
-                                onClick = { onNavigateToPage(3); onClose() }
+                                onClick = {
+                                    viewModel.openOverlay(AxonysOverlay.SUIVIS, segment = 2)
+                                    onClose()
+                                }
                             )
                         }
                         // Fil unique : canaux manuels supprimés (ni liste, ni

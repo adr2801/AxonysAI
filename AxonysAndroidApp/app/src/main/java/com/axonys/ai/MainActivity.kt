@@ -12,9 +12,13 @@ import android.location.Location
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.Uri
+import androidx.core.content.FileProvider
+import java.io.File
 import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
 import android.provider.Settings
+import android.webkit.MimeTypeMap
 import android.util.Log
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -142,6 +146,108 @@ class MainActivity : ComponentActivity() {
         registerForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
             uri?.let { onImageSelected?.invoke(it) }
         }
+    companion object {
+        private const val STATE_PENDING_CAMERA_FILE = "pending_camera_file"
+
+        /** Reproposition de l'onboarding après un report doux (v17/Y3) : 30 jours. */
+        private const val SOFT_SKIP_REPROPOSE_MS = 30L * 24 * 60 * 60 * 1000
+    }
+
+    private var pendingCameraFile: File? = null
+    private val cameraLauncher =
+        registerForActivityResult(ActivityResultContracts.TakePicture()) { success ->
+            val photoFile = pendingCameraFile
+            pendingCameraFile = null
+            if (success && photoFile != null && photoFile.length() > 0) {
+                onImageSelected?.invoke(Uri.fromFile(photoFile))
+            } else {
+                photoFile?.delete()
+            }
+        }
+
+    private val documentPickerLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) {
+                lifecycleScope.launch(Dispatchers.IO) {
+                    val document = copyImportedDocument(uri)
+                    withContext(Dispatchers.Main) {
+                        if (document != null) {
+                            androidx.lifecycle.ViewModelProvider(this@MainActivity)[MainViewModel::class.java]
+                                .stageImportedDocument(document)
+                        } else {
+                            notice("Document illisible ou trop volumineux (10 Mio max).")
+                        }
+                    }
+                }
+            }
+        }
+
+    private fun launchDocumentPicker() {
+        documentPickerLauncher.launch(
+            arrayOf(
+                "application/pdf", "text/*", "image/*", "application/json",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                "application/msword", "application/vnd.ms-excel"
+            )
+        )
+    }
+
+    /** Copie locale bornée (10 Mio) d'un document choisi ou partagé. */
+    private fun copyImportedDocument(source: Uri): ImportedDocument? {
+        return try {
+            var name = "document"
+            var declaredSize = -1L
+            contentResolver.query(
+                source,
+                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                null, null, null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    name = cursor.getString(0) ?: name
+                    declaredSize = cursor.getLong(1)
+                }
+            }
+            if (declaredSize > 10L * 1024 * 1024) return null
+            val safeName = name.replace("\\", "/").substringAfterLast("/")
+                .trim().ifBlank { "document" }.take(120)
+            val mime = contentResolver.getType(source)
+                ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(
+                    safeName.substringAfterLast('.', "").lowercase())
+                ?: "application/octet-stream"
+            val dir = File(cacheDir, "imports").apply { mkdirs() }
+            val dest = File(dir, "${System.currentTimeMillis()}_$safeName")
+            var total = 0L
+            contentResolver.openInputStream(source)?.use { input ->
+                dest.outputStream().use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read <= 0) break
+                        total += read
+                        if (total > 10L * 1024 * 1024) {
+                            dest.delete()
+                            return null
+                        }
+                        output.write(buffer, 0, read)
+                    }
+                }
+            } ?: return null
+            ImportedDocument(Uri.fromFile(dest).toString(), safeName, mime, dest.length())
+        } catch (e: Exception) {
+            Log.w("MainActivity", "Import document échoué: ${e.message}")
+            null
+        }
+    }
+
+    /** Photo directe depuis l'app : caméra système déléguée, aucune permission CAMERA. */
+    private fun launchCameraCapture() {
+        val dir = File(cacheDir, "camera").apply { mkdirs() }
+        val photoFile = File(dir, "IMG_${System.currentTimeMillis()}.jpg")
+        pendingCameraFile = photoFile
+        val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", photoFile)
+        cameraLauncher.launch(uri)
+    }
     private var onImageSelected: ((Uri) -> Unit)? = null
     private var notificationIntent by mutableStateOf<Intent?>(null)
     private var workspaceOAuthResult by mutableStateOf<String?>(null)
@@ -157,6 +263,41 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Partage entrant de document/image : copie locale immédiate puis pièce jointe du chat. */
+    @Suppress("DEPRECATION")
+    private fun handleSharedDocument(intent: Intent?) {
+        if (intent == null) return
+        val uris: List<Uri> = when (intent.action) {
+            Intent.ACTION_SEND ->
+                listOfNotNull(intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM))
+            Intent.ACTION_SEND_MULTIPLE ->
+                intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM) ?: emptyList()
+            else -> return
+        }
+        if (uris.isEmpty()) return
+        intent.removeExtra(Intent.EXTRA_STREAM)
+        lifecycleScope.launch(Dispatchers.IO) {
+            val document = copyImportedDocument(uris.first())
+            withContext(Dispatchers.Main) {
+                if (document != null) {
+                    androidx.lifecycle.ViewModelProvider(this@MainActivity)[MainViewModel::class.java]
+                        .stageImportedDocument(document)
+                    Toast.makeText(
+                        this@MainActivity,
+                        if (uris.size > 1) {
+                            "${uris.size} documents partagés : le premier est joint à la conversation."
+                        } else {
+                            "Document joint à la conversation."
+                        },
+                        Toast.LENGTH_SHORT
+                    ).show()
+                } else {
+                    notice("Document partagé illisible ou trop volumineux (10 Mio max).")
+                }
+            }
+        }
+    }
+
     // T11b : partage Android → boîte « à trier » (geste système explicite,
     // jamais de lecture implicite : seul ACTION_SEND avec du texte part).
     private fun handleSharedText(intent: Intent?) {
@@ -168,7 +309,7 @@ class MainActivity : ComponentActivity() {
         try {
             androidx.lifecycle.ViewModelProvider(this)[MainViewModel::class.java]
                 .captureSharedText(shared)
-            android.widget.Toast.makeText(this, "Capturé, à trier.", android.widget.Toast.LENGTH_SHORT).show()
+            android.widget.Toast.makeText(this, "Partage reçu par Axonys.", android.widget.Toast.LENGTH_SHORT).show()
         } catch (e: IllegalArgumentException) {
             android.util.Log.w("MainActivity", "Share capture failed - invalid ViewModel: ${e.message}")
         } catch (e: Exception) {
@@ -184,23 +325,11 @@ class MainActivity : ComponentActivity() {
                 val response = AxonysRepository().startGoogleOAuth(identityToken, withDrive)
                 startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(response.authorization_url)))
             } catch (error: IOException) {
-                Toast.makeText(
-                    this@MainActivity,
-                    "Connexion Workspace indisponible (réseau).",
-                    Toast.LENGTH_LONG
-                ).show()
+                notice("Connexion Workspace indisponible (réseau). Réessaie depuis Réglages.")
             } catch (error: retrofit2.HttpException) {
-                Toast.makeText(
-                    this@MainActivity,
-                    "Connexion Workspace échouée (serveur ${error.code()}).",
-                    Toast.LENGTH_LONG
-                ).show()
+                notice("Connexion Workspace échouée (serveur ${error.code()}). Réessaie depuis Réglages.")
             } catch (error: Exception) {
-                Toast.makeText(
-                    this@MainActivity,
-                    "Connexion Workspace indisponible (${error.javaClass.simpleName}).",
-                    Toast.LENGTH_LONG
-                ).show()
+                notice("Connexion Workspace indisponible (${error.javaClass.simpleName}). Réessaie depuis Réglages.")
             }
         }
     }
@@ -213,17 +342,9 @@ class MainActivity : ComponentActivity() {
             try {
                 startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(authorizationUrl)))
             } catch (error: ActivityNotFoundException) {
-                Toast.makeText(
-                    this@MainActivity,
-                    "Aucun navigateur disponible pour ouvrir l'URL OAuth.",
-                    Toast.LENGTH_LONG
-                ).show()
+                notice("Aucun navigateur disponible pour ouvrir l'URL OAuth.")
             } catch (error: Exception) {
-                Toast.makeText(
-                    this@MainActivity,
-                    "Connexion OAuth indisponible (${error.javaClass.simpleName}).",
-                    Toast.LENGTH_LONG
-                ).show()
+                notice("Connexion OAuth indisponible (${error.javaClass.simpleName}). Réessaie depuis Réglages.")
             }
         }
     }
@@ -270,7 +391,7 @@ class MainActivity : ComponentActivity() {
             viewModel.refreshAgentActivity()
             AgentNotificationSyncWorker.enqueue(this, "foreground")
         }
-        val enabled = PrefsManager.getEncryptedPrefs(this).getBoolean("island_enabled", true)
+        val enabled = PrefsManager.getEncryptedPrefs(this).getBoolean("island_enabled", false)
         if (enabled && Settings.canDrawOverlays(this)) {
             startOverlayService()
             // Pas de bulle par-dessus nos propres écrans : elle ne sert qu'ailleurs.
@@ -299,7 +420,7 @@ class MainActivity : ComponentActivity() {
         }
         // En quittant l'app, on remontre l'île si elle est activée.
         try {
-            val enabled = PrefsManager.getEncryptedPrefs(this).getBoolean("island_enabled", true)
+            val enabled = PrefsManager.getEncryptedPrefs(this).getBoolean("island_enabled", false)
             if (enabled && Settings.canDrawOverlays(this)) {
                 startService(Intent(this, AxonysOverlayService::class.java).setAction(AxonysOverlayService.ACTION_SHOW_VIEW))
             }
@@ -316,21 +437,33 @@ class MainActivity : ComponentActivity() {
         notificationIntent = intent
         captureWorkspaceOAuthResult(intent)
         handleSharedText(intent)
+        handleSharedDocument(intent)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        // La capture système peut recréer l'activité : le fichier photo
+        // en attente doit survivre à la rotation / au retour de la caméra.
+        pendingCameraFile?.absolutePath?.let { outState.putString(STATE_PENDING_CAMERA_FILE, it) }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        savedInstanceState?.getString(STATE_PENDING_CAMERA_FILE)?.let { path ->
+            pendingCameraFile = File(path).takeIf { it.exists() }
+        }
 
-        runCatching {
-            if (BuildConfig.ADMOB_APP_ID.isNotBlank()) {
-                AdsConsentManager.request(this)
-            }
-        }.onFailure { Log.w("MainActivity", "AdsConsentManager request failed: ${it.message}") }
 
         authManager = AuthManager(this)
         billingManager = BillingManager(
             context = this,
+            onProductsUpdated = {
+                // Le catalogue Play vient de changer : rafraîchir les prix
+                // affichés avant achat (jamais d'achat sans prix, audit v9).
+                androidx.lifecycle.ViewModelProvider(this@MainActivity)[MainViewModel::class.java]
+                    .refreshProductPrices()
+            },
             onPurchaseToken = { productIds, purchaseToken, silent ->
                 lifecycleScope.launch {
                     val identityToken = AuthManager.getFreshIdentityToken(this@MainActivity)
@@ -359,6 +492,7 @@ class MainActivity : ComponentActivity() {
 
         captureWorkspaceOAuthResult(intent)
         handleSharedText(intent)
+        handleSharedDocument(intent)
         
         runCatching {
             WorkManager.getInstance(this).cancelUniqueWork("axonys_anticipation")
@@ -378,6 +512,20 @@ class MainActivity : ComponentActivity() {
             // est disponible et que la fiche declaree n'est pas completee.
             var onboardingEntry by remember { mutableStateOf(false) }
             var onboardingUiState by remember { mutableStateOf(OnboardingUiState()) }
+            // Réponses locales en attente (reprise + récapitulatif, Phase 0).
+            var onboardingDraftAnswers by remember { mutableStateOf<Map<String, Any?>>(emptyMap()) }
+            // Brouillon anonyme orphelin détecté à la connexion (v17/Y3) :
+            // proposition explicite de rattachement, jamais de transfert silencieux.
+            var anonymousTransfer by remember {
+                mutableStateOf<List<Pair<String, Int>>>(emptyList())
+            }
+            LaunchedEffect(viewModel.googleAccount) {
+                val draftOwner = OnboardingDraft.owner(this@MainActivity)
+                if (draftOwner != null) {
+                    val pending = OnboardingDraft.pending(this@MainActivity, draftOwner)
+                    onboardingDraftAnswers = pending.associate { it.questionId to it.answer }
+                }
+            }
             var onboardingPermissions by remember { mutableStateOf(defaultOnboardingPermissions()) }
 
             // Preparation au consentement Google : un pop-up explique ce que
@@ -422,14 +570,79 @@ class MainActivity : ComponentActivity() {
             // Proprietaire dont l'etat onboarding a deja ete charge : evite les
             // rechargements inutiles, mais recharge bien apres une (re)connexion.
             var onboardingLoadedOwner by remember { mutableStateOf<String?>(null) }
+            // Acceptation légale versionnée : locale d'abord (aucun compte
+            // créé avant), synchronisée côté compte dès la connexion.
+            val legalOwner = OnboardingDraft.owner(this@MainActivity) ?: "user_default"
+            var legalAccepted by remember(legalOwner) {
+                // Par compte uniquement (v18) : l'ancien drapeau global n'est
+                // plus lu — il valait acceptation héritée sans consentement
+                // propre au compte courant.
+                val perAccountKey = "legal_accepted_version_$legalOwner"
+                mutableStateOf(prefs.getString(perAccountKey, null) == LEGAL_ACCEPTANCE_VERSION)
+            }
+            // Choix publicitaire enregistré par compte (v17/Y3) : la demande de
+            // consentement publicitaire ne se fait que s'il vaut vrai — un
+            // choix décoché ne déclenche aucune demande.
+            var legalAdvertising by remember(legalOwner) {
+                mutableStateOf(
+                    prefs.getBoolean(
+                        "legal_advertising_$legalOwner",
+                        prefs.getBoolean("legal_advertising", false)))
+            }
+            LaunchedEffect(viewModel.googleAccount, legalAccepted) {
+                if (!legalAccepted || viewModel.googleAccount == null) return@LaunchedEffect
+                lifecycleScope.launch {
+                    val identityToken = AuthManager.getFreshIdentityToken(this@MainActivity)
+                        ?: return@launch
+                    val server = runCatching {
+                        AxonysRepository().getLegalAcceptance(identityToken)
+                    }.getOrNull()
+                    if (server != null && !server.accepted) {
+                        runCatching {
+                            AxonysRepository().recordLegalAcceptance(
+                                identityToken,
+                                LegalAcceptanceRequest(
+                                    version = LEGAL_ACCEPTANCE_VERSION,
+                                    service = true,
+                                    advertising = prefs.getBoolean(
+                                        "legal_advertising_$legalOwner",
+                                        prefs.getBoolean("legal_advertising", false)),
+                                    notifications = prefs.getBoolean(
+                                        "legal_notifications_$legalOwner",
+                                        prefs.getBoolean("legal_notifications", false))
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+            // Consentement publicitaire APRÈS l'écran légal (Phase 0), jamais avant,
+            // et seulement si le choix publicitaire du compte est vrai (v17/Y3).
+            LaunchedEffect(legalAccepted, legalAdvertising) {
+                if (legalAccepted && legalAdvertising && BuildConfig.ADMOB_APP_ID.isNotBlank()) {
+                    runCatching { AdsConsentManager.request(this@MainActivity) }
+                        .onFailure {
+                            Log.w("MainActivity", "AdsConsentManager request failed: ${it.message}")
+                        }
+                }
+            }
             LaunchedEffect(viewModel.googleAccount, startupAccountResolved) {
                 if (!startupAccountResolved) return@LaunchedEffect
                 val account = viewModel.googleAccount
                 if (account == null) {
                     // Deconnecte : afficher l'accueil (liaison Google / onboarding /
                     // plus tard) au lieu de laisser tourner un chargement infini.
+                    // Skip doux réel (v17/Y3) : par propriétaire local, avec
+                    // reproposition après 30 jours — jamais un skip serveur
+                    // définitif, jamais hérité par le compte suivant. L'ancien
+                    // drapeau global non lié est abandonné (non attribuable).
                     onboardingLoadedOwner = null
-                    onboardingEntry = true
+                    val softOwner = viewModel.currentLocalOwnerId()
+                    val softSkippedAt =
+                        prefs.getLong("onboarding_soft_skipped_at_$softOwner", 0L)
+                    val softSkippedRecently = softSkippedAt > 0 &&
+                        System.currentTimeMillis() - softSkippedAt < SOFT_SKIP_REPROPOSE_MS
+                    onboardingEntry = !softSkippedRecently
                     onboardingStateLoaded = true
                     return@LaunchedEffect
                 }
@@ -447,13 +660,39 @@ class MainActivity : ComponentActivity() {
                         } catch (e: Exception) {
                             Log.w("MainActivity", "Onboarding draft replay postponed: ${e.javaClass.simpleName}")
                         }
+                        // Brouillon écrit sans compte (v17/Y3) : proposé
+                        // explicitement, jamais rattaché en silence.
+                        try {
+                            val anonymous = OnboardingDraft.anonymousPendingBuckets(this@MainActivity)
+                            if (anonymous.isNotEmpty()) {
+                                // Refus mémorisé par empreinte (recette 15/12) :
+                                // ne pas reproposer le même dialogue à chaque lancement.
+                                val fingerprint =
+                                    OnboardingDraftLogic.anonymousTransferFingerprint(anonymous)
+                                val dismissalKey = OnboardingDraftLogic
+                                    .anonymousTransferDismissalKey(draftOwner)
+                                if (prefs.getString(dismissalKey, null) != fingerprint) {
+                                    withContext(Dispatchers.Main) {
+                                        anonymousTransfer = anonymous
+                                    }
+                                }
+                            }
+                        } catch (e: Exception) {
+                            Log.w("MainActivity", "Anonymous draft detection failed: ${e.javaClass.simpleName}")
+                        }
                     }
                     try {
                         val state = AxonysRepository().getOnboardingState(identityToken)
                         val status = state["onboarding_status"] as? String ?: "not_started"
                         val currentStep = (state["current_step"] as? Int) ?: 0
                         if (status == "not_started" || status == "in_progress") {
-                            onboardingEntry = true
+                            // Skip doux récent lu aussi en connecté (v18) :
+                            // pas de reproposition immédiate à chaque lancement.
+                            val softSkippedAt = prefs.getLong(
+                                "onboarding_soft_skipped_at_${account.id}", 0L)
+                            val softSkippedRecently = softSkippedAt > 0 &&
+                                System.currentTimeMillis() - softSkippedAt < SOFT_SKIP_REPROPOSE_MS
+                            onboardingEntry = !softSkippedRecently
                             onboardingUiState = onboardingUiState.copy(
                                 step = OnboardingStep.QUESTIONS,
                                 questionIndex = currentStep.coerceAtLeast(0).coerceAtMost(onboardingQuestions.lastIndex),
@@ -485,8 +724,20 @@ class MainActivity : ComponentActivity() {
                         try {
                             val declared = AxonysRepository().getDeclaredProfile(identityToken)
                             val profileUi = toDeclaredProfileUi(declared)
+                            // Réponses serveur de l'état (reprise synchronisée) :
+                            // fusionnées SOUS la fiche déclarée — le récap n'est
+                            // jamais vide tant qu'une réponse existe (v18).
+                            val serverAnswers = (state["answers"] as? List<*>)
+                                ?.mapNotNull { entry ->
+                                    val map = entry as? Map<*, *> ?: return@mapNotNull null
+                                    val qid = map["question_id"] as? String ?: return@mapNotNull null
+                                    val answer = map["answer"] ?: return@mapNotNull null
+                                    qid to answer
+                                }?.toMap().orEmpty()
+                            val merged = profileUi.copy(
+                                profile = serverAnswers + profileUi.profile)
                             withContext(Dispatchers.Main) {
-                                onboardingUiState = onboardingUiState.copy(profileUi = profileUi)
+                                onboardingUiState = onboardingUiState.copy(profileUi = merged)
                             }
                         } catch (e: IOException) {
                             Log.w("MainActivity", "Declared profile load failed - network: ${e.message}")
@@ -505,12 +756,6 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            LaunchedEffect(Unit) {
-                if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                    requestPermissionLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
-                }
-                checkOverlayPermission()
-            }
 
             LaunchedEffect(viewModel.isIslandEnabled) {
                 if (viewModel.isIslandEnabled) {
@@ -526,7 +771,25 @@ class MainActivity : ComponentActivity() {
                 notificationIntent?.let { incomingIntent ->
                     val title = incomingIntent.getStringExtra("notif_title")
                     val message = incomingIntent.getStringExtra("notif_message")
-                    if (title != null && message != null) {
+                    val proposalId = incomingIntent.getStringExtra("notif_proposal_id")
+                    val proactiveId = incomingIntent.getStringExtra("notif_proactive_id")
+                    val notificationOwner = incomingIntent.getStringExtra("notif_owner")
+                    val currentOwner = AgentSettingsOutbox.owner(context)
+                    if (!notificationIntentOwnerMatches(notificationOwner, currentOwner)) {
+                        // Une notification conservée après changement de compte
+                        // ne doit jamais injecter ni cibler l'historique précédent.
+                        viewModel.currentThreadId = "main"
+                        viewModel.requestChatOpen += 1
+                    } else if (!proactiveId.isNullOrBlank()) {
+                        // La ligne existe déjà côté serveur : ouverture ciblée,
+                        // jamais une copie locale du texte de notification.
+                        viewModel.openProactiveMessage(proactiveId)
+                        viewModel.requestChatOpen += 1
+                    } else if (proposalId != null) {
+                        // Même objet que Décisions/chat : ouvrir la proposition
+                        // exacte dans Décisions, jamais une copie dans le chat.
+                        viewModel.openDecisionForProposal(proposalId)
+                    } else if (title != null && message != null) {
                         val threadId = incomingIntent.getStringExtra("notif_thread_id") ?: "main"
                         val notificationId = incomingIntent.getStringExtra("notif_id")
                         // Même id que la copie écrite par le worker : un clic
@@ -560,13 +823,18 @@ class MainActivity : ComponentActivity() {
                     incomingIntent.removeExtra("notif_thread_id")
                     incomingIntent.removeExtra("notif_id")
                     incomingIntent.removeExtra("notif_responsibility_id")
+                    incomingIntent.removeExtra("notif_proposal_id")
+                    incomingIntent.removeExtra("notif_proactive_id")
+                    incomingIntent.removeExtra("notif_owner")
                 }
                 notificationIntent = null
             }
 
             LaunchedEffect(viewModel.googleAccount) {
                 if (viewModel.googleAccount == null) {
-                    viewModel.googleAccount = runCatching { GoogleSignIn.getLastSignedInAccount(context) }.getOrNull()
+                    viewModel.bindGoogleAccount(
+                        runCatching { GoogleSignIn.getLastSignedInAccount(context) }.getOrNull()
+                    )
                 }
                 // Compte resolu (present ou absent) : la porte d'entree peut trancher.
                 startupAccountResolved = true
@@ -622,7 +890,7 @@ class MainActivity : ComponentActivity() {
                     viewModel.refreshWorkspaceStatus()
                     Toast.makeText(this@MainActivity, "Workspace cloud connecté.", Toast.LENGTH_SHORT).show()
                 } else {
-                    Toast.makeText(this@MainActivity, "Connexion Workspace annulée ou échouée.", Toast.LENGTH_LONG).show()
+                    notice("Connexion Workspace annulée ou échouée. Réessaie depuis Réglages.")
                 }
                 workspaceOAuthResult = null
             }
@@ -634,13 +902,15 @@ class MainActivity : ComponentActivity() {
                     viewModel.connectorRefreshCounter++
                     Toast.makeText(this@MainActivity, "Serveur MCP connecté.", Toast.LENGTH_SHORT).show()
                 } else {
-                    Toast.makeText(this@MainActivity, "Connexion MCP annulée ou échouée.", Toast.LENGTH_LONG).show()
+                    notice("Connexion MCP annulée ou échouée. Réessaie depuis Réglages.")
                 }
                 mcpOAuthResult = null
             }
 
             authManager.onAuthSuccess = {
-                viewModel.googleAccount = runCatching { GoogleSignIn.getLastSignedInAccount(this@MainActivity) }.getOrNull()
+                viewModel.bindGoogleAccount(
+                    runCatching { GoogleSignIn.getLastSignedInAccount(this@MainActivity) }.getOrNull()
+                )
                 viewModel.dismissAuthAlert()
                 viewModel.refreshWorkspaceStatus()
             }
@@ -649,22 +919,92 @@ class MainActivity : ComponentActivity() {
             // `googleAccount` restait null et l'UI ne réagissait qu'après une
             // sortie/retour dans l'app.
             authManager.onIdentitySuccess = {
-                viewModel.googleAccount = runCatching { GoogleSignIn.getLastSignedInAccount(this@MainActivity) }.getOrNull()
+                viewModel.bindGoogleAccount(
+                    runCatching { GoogleSignIn.getLastSignedInAccount(this@MainActivity) }.getOrNull()
+                )
                 viewModel.dismissAuthAlert()
                 viewModel.refreshWorkspaceStatus()
             }
 
             authManager.onSignedOut = {
-                // Le ViewModel survit à `activity.recreate()` : sans cette remise
-                // à zéro, l'app déconnectée gardait l'ancien compte en mémoire.
-                viewModel.googleAccount = null
-                viewModel.isWorkspaceCloudConnected = false
+                // Le ViewModel survit à `activity.recreate()` : purge mémoire
+                // complète du compte (P0 isolation v19) — messages, identité,
+                // propositions et brouillons ne survivent pas à la
+                // déconnexion. Room/prefs par compte conservés pour relire
+                // le même compte hors ligne (voir resetAccountState).
+                viewModel.resetAccountState()
             }
 
             val prioriseur = remember { MlpPrioriseur(context) }
 
             AxonysTheme(theme = viewModel.themeMode, systemDark = isSystemInDarkTheme()) {
                 Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                    // Rattachement explicite du brouillon hors ligne (v17/Y3) :
+                    // proposé une fois à la connexion, jamais silencieux.
+                    if (anonymousTransfer.isNotEmpty()) {
+                        val transferBuckets = anonymousTransfer
+                        val entryCount = transferBuckets.sumOf { it.second }
+                        fun dismissAnonymousTransfer(buckets: List<Pair<String, Int>>) {
+                            prefs.edit {
+                                putString(
+                                    OnboardingDraftLogic.anonymousTransferDismissalKey(
+                                        viewModel.googleAccount?.id ?: "anon"),
+                                    OnboardingDraftLogic.anonymousTransferFingerprint(buckets))
+                            }
+                            anonymousTransfer = emptyList()
+                        }
+                        AlertDialog(
+                            onDismissRequest = { dismissAnonymousTransfer(transferBuckets) },
+                            title = { Text("Réponses hors ligne") },
+                            text = {
+                                Text(
+                                    "Tu as donné $entryCount réponse(s) à l'onboarding sans compte " +
+                                        "sur cet appareil. Les rattacher à ton compte connecté ?"
+                                )
+                            },
+                            confirmButton = {
+                                TextButton(onClick = {
+                                    val bucketsToTransfer = transferBuckets
+                                    anonymousTransfer = emptyList()
+                                    lifecycleScope.launch {
+                                        val transferToken =
+                                            AuthManager.getFreshIdentityToken(this@MainActivity)
+                                        if (transferToken != null) {
+                                            // Tous les seaux anonymes, pas seulement le premier (v18).
+                                            var transferOk = true
+                                            for ((sourceOwner, _) in bucketsToTransfer) {
+                                                runCatching {
+                                                    OnboardingDraft.transferToAccount(
+                                                        this@MainActivity, sourceOwner, transferToken)
+                                                }.onFailure {
+                                                    transferOk = false
+                                                    Log.w(
+                                                        "MainActivity",
+                                                        "Anonymous draft transfer failed: ${it.javaClass.simpleName}")
+                                                }
+                                            }
+                                            if (transferOk) {
+                                                val pending = OnboardingDraft.pending(
+                                                    this@MainActivity,
+                                                    OnboardingDraft.owner(this@MainActivity)
+                                                        ?: bucketsToTransfer.first().first)
+                                                withContext(Dispatchers.Main) {
+                                                    onboardingDraftAnswers = pending.associate {
+                                                        it.questionId to it.answer
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }) { Text("Rattacher") }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { dismissAnonymousTransfer(transferBuckets) }) {
+                                    Text("Laisser sur l'appareil")
+                                }
+                            }
+                        )
+                    }
                     if (!onboardingStateLoaded) {
                         Box(
                             modifier = Modifier.fillMaxSize(),
@@ -672,48 +1012,112 @@ class MainActivity : ComponentActivity() {
                         ) {
                             androidx.compose.material3.CircularProgressIndicator()
                         }
-                    } else if (onboardingEntry) {
-                        OnboardingEntryScreen(
-                            activity = this@MainActivity,
-                            onComplete = {
+                    } else if (!legalAccepted) {
+                        LegalAcceptanceScreen(
+                            onAccept = { service, advertising, notifications ->
+                                prefs.edit {
+                                    putString(
+                                        "legal_accepted_version_$legalOwner",
+                                        LEGAL_ACCEPTANCE_VERSION
+                                    )
+                                    putBoolean("legal_advertising_$legalOwner", advertising)
+                                    putBoolean("legal_notifications_$legalOwner", notifications)
+                                    putLong("legal_accepted_at_$legalOwner", System.currentTimeMillis())
+                                }
+                                legalAccepted = true
+                                legalAdvertising = advertising
                                 lifecycleScope.launch {
-                                    val identityToken = AuthManager.getFreshIdentityToken(this@MainActivity)
+                                    val identityToken =
+                                        AuthManager.getFreshIdentityToken(this@MainActivity)
                                     if (identityToken != null) {
-                                        try {
-                                            AxonysRepository().completeOnboarding(
+                                        runCatching {
+                                            AxonysRepository().recordLegalAcceptance(
                                                 identityToken,
-                                                onboardingUiState.profileUi.profileRevision
+                                                LegalAcceptanceRequest(
+                                                    version = LEGAL_ACCEPTANCE_VERSION,
+                                                    service = service,
+                                                    advertising = advertising,
+                                                    notifications = notifications
+                                                )
                                             )
-                                            // Recharger la fiche declaree pour le recapitulatif.
-                                            try {
-                                                val declared = AxonysRepository().getDeclaredProfile(identityToken)
-                                                val profileUi = toDeclaredProfileUi(declared)
-                                                withContext(Dispatchers.Main) {
-                                                    onboardingUiState = onboardingUiState.copy(profileUi = profileUi)
-                                                }
-                                            } catch (e: Exception) {
-                                                Log.w("MainActivity", "Declared profile refresh after complete failed: ${e.javaClass.simpleName}")
+                                        }
+                                    }
+                                }
+                            },
+                            onRefuse = { finish() }
+                        )
+                    } else if (onboardingEntry || viewModel.showOnboardingEditor) {
+                        // Échec visible + Réessayer (v17/Y3) : l'écran ne se ferme
+                        // que sur succès (ou passage purement local déconnecté).
+                        fun attemptCompleteOnboarding() {
+                            lifecycleScope.launch {
+                                val identityToken = AuthManager.getFreshIdentityToken(this@MainActivity)
+                                var failed = false
+                                if (identityToken != null) {
+                                    try {
+                                        AxonysRepository().completeOnboarding(
+                                            identityToken,
+                                            onboardingUiState.profileUi.profileRevision
+                                        )
+                                        // Recharger la fiche declaree pour le recapitulatif.
+                                        try {
+                                            val declared = AxonysRepository().getDeclaredProfile(identityToken)
+                                            val profileUi = toDeclaredProfileUi(declared)
+                                            withContext(Dispatchers.Main) {
+                                                onboardingUiState = onboardingUiState.copy(profileUi = profileUi)
                                             }
                                         } catch (e: Exception) {
-                                            Log.w("MainActivity", "Onboarding complete failed: ${e.javaClass.simpleName}")
+                                            Log.w("MainActivity", "Declared profile refresh after complete failed: ${e.javaClass.simpleName}")
                                         }
+                                    } catch (e: Exception) {
+                                        failed = true
+                                        Log.w("MainActivity", "Onboarding complete failed: ${e.javaClass.simpleName}")
                                     }
-                                    withContext(Dispatchers.Main) { onboardingEntry = false }
                                 }
-                            },
-                            onSkipForever = {
-                                lifecycleScope.launch {
-                                    val identityToken = AuthManager.getFreshIdentityToken(this@MainActivity)
-                                    if (identityToken != null) {
-                                        try {
-                                            AxonysRepository().skipOnboarding(identityToken)
-                                        } catch (e: Exception) {
-                                            Log.w("MainActivity", "Onboarding skip failed: ${e.javaClass.simpleName}")
-                                        }
+                                withContext(Dispatchers.Main) {
+                                    if (failed) {
+                                        viewModel.onboardingSaveError =
+                                            "Fin de l'inscription non enregistrée sur le serveur."
+                                        viewModel.onboardingRetryAction = { attemptCompleteOnboarding() }
+                                    } else {
+                                        viewModel.onboardingSaveError = null
+                                        viewModel.onboardingRetryAction = null
+                                        onboardingEntry = false
+                                        viewModel.showOnboardingEditor = false
                                     }
-                                    withContext(Dispatchers.Main) { onboardingEntry = false }
                                 }
-                            },
+                            }
+                        }
+                        fun attemptSkipForeverOnboarding() {
+                            lifecycleScope.launch {
+                                val identityToken = AuthManager.getFreshIdentityToken(this@MainActivity)
+                                var failed = false
+                                if (identityToken != null) {
+                                    try {
+                                        AxonysRepository().skipOnboarding(identityToken)
+                                    } catch (e: Exception) {
+                                        failed = true
+                                        Log.w("MainActivity", "Onboarding skip failed: ${e.javaClass.simpleName}")
+                                    }
+                                }
+                                withContext(Dispatchers.Main) {
+                                    if (failed) {
+                                        viewModel.onboardingSaveError =
+                                            "Report définitif non enregistré sur le serveur."
+                                        viewModel.onboardingRetryAction = { attemptSkipForeverOnboarding() }
+                                    } else {
+                                        viewModel.onboardingSaveError = null
+                                        viewModel.onboardingRetryAction = null
+                                        onboardingEntry = false
+                                        viewModel.showOnboardingEditor = false
+                                    }
+                                }
+                            }
+                        }
+                        OnboardingEntryScreen(
+                            activity = this@MainActivity,
+                            onComplete = { attemptCompleteOnboarding() },
+                            onSkipForever = { attemptSkipForeverOnboarding() },
                             onSignInIdentityOnly = {
                                 requestOAuth(OAuthNoticePurpose.IDENTITY) {
                                     authManager.signInIdentityOnly()
@@ -730,47 +1134,133 @@ class MainActivity : ComponentActivity() {
                             onboardingQuestions = onboardingQuestions,
                             isGoogleConnected = viewModel.googleAccount != null,
                             hasWorkspaceScopes = viewModel.isWorkspaceCloudConnected,
+                            googleDisplayName = viewModel.googleAccount?.displayName,
+                            // Nom proposé (S3) : celui du compte Google tant que
+                            // l'identité est encore au défaut, sinon le nom réglé.
+                            identityName = viewModel.identity.name.takeIf { it != "Axonys" }
+                                ?: viewModel.googleAccount?.displayName
+                                ?: viewModel.identity.name,
+                            identityAvatarPreset = viewModel.identity.avatar_preset,
+                            identityThemeMode = viewModel.identity.theme_mode,
+                            onApplyOnboardingIdentity = { appliedName, appliedPreset, appliedTheme ->
+                                viewModel.updateIdentity(
+                                    viewModel.identity.copy(
+                                        name = appliedName,
+                                        avatar_preset = appliedPreset,
+                                        avatar_artifact_id = null,
+                                        theme_mode = appliedTheme
+                                    )
+                                )
+                            },
+                        localAnswers = onboardingDraftAnswers,
+                        initialQuestionIndex = prefs.getInt(
+                            "onboarding_index_${viewModel.currentLocalOwnerId()}", 0),
+                        saveError = viewModel.onboardingSaveError,
+                        onRetrySave = { viewModel.onboardingRetryAction?.invoke() },
+                        initialEditMode = viewModel.showOnboardingEditor,
+                        onSoftSkip = {
+                            // Report doux réel (v17/Y3) : local et par compte
+                            // uniquement, reproposition après 30 jours. AUCUN
+                            // appel au skip serveur définitif ici — le statut
+                            // serveur reste à compléter et sera reproposé.
+                            val softOwner = viewModel.currentLocalOwnerId()
+                            prefs.edit {
+                                putBoolean("onboarding_soft_skipped_$softOwner", true)
+                                putLong(
+                                    "onboarding_soft_skipped_at_$softOwner",
+                                    System.currentTimeMillis())
+                            }
+                            if (viewModel.showOnboardingEditor) {
+                                viewModel.showOnboardingEditor = false
+                            } else {
+                                onboardingEntry = false
+                            }
+                        },
+                        onIndexChanged = { index ->
+                            prefs.edit {
+                                putInt("onboarding_index_${viewModel.currentLocalOwnerId()}", index)
+                            }
+                        },
                             onSaveAnswer = { questionId, reponse ->
                                 val idx = onboardingQuestions.indexOfFirst { it.first == questionId }
                                 val questionVersion = 1
-                                val draftOwner = viewModel.googleAccount?.id
+                                // Local d'abord, toujours (Phase 0) : le brouillon
+                                // est écrit même déconnecté, l'avance est locale,
+                                // la synchronisation suit si un jeton existe.
+                                val draftOwner = viewModel.currentLocalOwnerId()
                                 lifecycleScope.launch {
-                                    // 1) Persister localement d'abord : une coupure
-                                    //    reseau ou un kill ne perd pas la reponse.
-                                    if (draftOwner != null) {
-                                        OnboardingDraft.save(
-                                            this@MainActivity, draftOwner, questionId, questionVersion, reponse,
+                                    OnboardingDraft.save(
+                                        this@MainActivity, draftOwner, questionId, questionVersion, reponse,
+                                    )
+                                    val nextIdx = (idx + 1).coerceAtMost(onboardingQuestions.lastIndex)
+                                    withContext(Dispatchers.Main) {
+                                        onboardingDraftAnswers = onboardingDraftAnswers + (questionId to reponse)
+                                        onboardingUiState = onboardingUiState.copy(
+                                            questionIndex = nextIdx,
+                                            step = if (nextIdx >= onboardingQuestions.lastIndex) OnboardingStep.PERMISSIONS else OnboardingStep.QUESTIONS
                                         )
+                                        prefs.edit { putInt("onboarding_index_$draftOwner", nextIdx) }
+                                        viewModel.onboardingSaveError = null
+                                        viewModel.onboardingRetryAction = null
                                     }
-                                    val identityToken = AuthManager.getFreshIdentityToken(this@MainActivity) ?: return@launch
+                                    val identityToken =
+                                        AuthManager.getFreshIdentityToken(this@MainActivity)
+                                        ?: return@launch // déconnecté : tout reste local, relu au prochain lancement
                                     try {
-                                        AxonysRepository().putOnboardingAnswer(identityToken, questionId, questionVersion, reponse ?: "")
-                                        if (draftOwner != null) {
-                                            OnboardingDraft.remove(this@MainActivity, draftOwner, questionId)
-                                        }
-                                        val nextIdx = (idx + 1).coerceAtMost(onboardingQuestions.lastIndex)
-                                        withContext(Dispatchers.Main) {
-                                            onboardingUiState = onboardingUiState.copy(
-                                                questionIndex = nextIdx,
-                                                step = if (nextIdx >= onboardingQuestions.lastIndex) OnboardingStep.PERMISSIONS else OnboardingStep.QUESTIONS
-                                            )
-                                        }
+                                        AxonysRepository().putOnboardingAnswer(
+                                            identityToken, questionId, questionVersion, reponse ?: ""
+                                        )
+                                        OnboardingDraft.remove(this@MainActivity, draftOwner, questionId)
                                         if (nextIdx >= onboardingQuestions.lastIndex) {
-                                            // Derniere reponse : recharger la fiche pour le recapitulatif.
+                                            // Dernière réponse : recharger la fiche et la
+                                            // fusionner avec le brouillon local (récap jamais vide).
                                             try {
                                                 val declared = AxonysRepository().getDeclaredProfile(identityToken)
                                                 val profileUi = toDeclaredProfileUi(declared)
                                                 withContext(Dispatchers.Main) {
-                                                    onboardingUiState = onboardingUiState.copy(profileUi = profileUi)
+                                                    val merged = profileUi.profile +
+                                                        onboardingDraftAnswers.mapValues { it.value ?: "" }
+                                                    onboardingUiState = onboardingUiState.copy(
+                                                        profileUi = profileUi.copy(profile = merged)
+                                                    )
                                                 }
                                             } catch (e: Exception) {
                                                 Log.w("MainActivity", "Declared profile refresh failed: ${e.javaClass.simpleName}")
                                             }
                                         }
                                     } catch (e: Exception) {
-                                        // La reponse reste dans le brouillon local et sera
-                                        // rejouee au prochain demarrage, pour ce compte.
+                                        // Échec visible avec Réessayer (Phase 0) : la
+                                        // réponse reste dans le brouillon local.
                                         Log.w("MainActivity", "Onboarding answer save failed: ${e.javaClass.simpleName}")
+                                        withContext(Dispatchers.Main) {
+                                            viewModel.onboardingSaveError =
+                                                "Réponse gardée sur l'appareil, pas encore synchronisée."
+                                            viewModel.onboardingRetryAction = {
+                                                lifecycleScope.launch {
+                                                    val retryToken = AuthManager.getFreshIdentityToken(
+                                                        this@MainActivity
+                                                    ) ?: return@launch
+                                                    runCatching {
+                                                        AxonysRepository().putOnboardingAnswer(
+                                                            retryToken, questionId, questionVersion, reponse ?: ""
+                                                        )
+                                                    }.onSuccess {
+                                                        OnboardingDraft.remove(
+                                                            this@MainActivity, draftOwner, questionId
+                                                        )
+                                                        withContext(Dispatchers.Main) {
+                                                            viewModel.onboardingSaveError = null
+                                                            viewModel.onboardingRetryAction = null
+                                                        }
+                                                    }.onFailure {
+                                                        Log.w(
+                                                            "MainActivity",
+                                                            "Onboarding answer retry failed: ${it.javaClass.simpleName}"
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             },
@@ -785,6 +1275,10 @@ class MainActivity : ComponentActivity() {
                                         }
                                     } catch (e: Exception) {
                                         Log.w("MainActivity", "Onboarding permission save failed: ${e.javaClass.simpleName}")
+                                        withContext(Dispatchers.Main) {
+                                            viewModel.onboardingSaveError =
+                                                "Permission non synchronisée — réessaie en rouvrant l'écran."
+                                        }
                                     }
                                 }
                             },
@@ -833,7 +1327,6 @@ class MainActivity : ComponentActivity() {
                             googleAccount = viewModel.googleAccount,
                             isWorkspaceCloudConnected = viewModel.isWorkspaceCloudConnected,
                             currentUserId = viewModel.googleAccount?.id ?: prefs.getString("user_id", "user_default") ?: "user_default",
-                            onThemeChange = { viewModel.updateThemeMode(it) },
                             onBriefingToggle = {
                                 viewModel.updateBriefingEnabled(it)
                                 if (viewModel.agentSettingsLoaded) {
@@ -895,6 +1388,11 @@ class MainActivity : ComponentActivity() {
                                 onImageSelected = callback
                                 imagePickerLauncher.launch("image/*")
                             },
+                            onTakePhoto = { callback ->
+                                onImageSelected = callback
+                                launchCameraCapture()
+                            },
+                            onPickDocument = { launchDocumentPicker() },
                             currentFeatures = viewModel.currentFeatures
                         )
                     }
@@ -951,10 +1449,17 @@ class MainActivity : ComponentActivity() {
         } else workManager.cancelUniqueWork("morning_briefing")
     }
 
+    private fun notice(message: String) {
+        // Messages inline persistants (audit UI v14) plutôt que des Toasts
+        // éphémères sans action : le bandeau de statut du chat les affiche.
+        androidx.lifecycle.ViewModelProvider(this)[MainViewModel::class.java]
+            .agentStatusMessage = message
+    }
+
     private fun triggerImpromptuBriefing() {
         val owner = AgentSettingsOutbox.owner(this)
         if (owner == null) {
-            Toast.makeText(this, "Connecte-toi pour générer un briefing.", Toast.LENGTH_LONG).show()
+            notice("Connecte-toi pour générer un briefing.")
             return
         }
         val networkConstraints = Constraints.Builder()

@@ -40,6 +40,51 @@ class AgentSettingsIntentTest {
         assertEquals("sobre", merged.notifStyle)
     }
 
+    @Test fun perDomainAutonomyMergesOfflineChangesAndKeepsOtherDomain() {
+        val intent = AgentSettingsIntent(autonomyByDomain = mapOf("tasks" to "bounded"))
+            .merge(AgentSettingsIntent(autonomyByDomain = mapOf("day_planning" to "bounded")))
+        val patch = intent.patch(remote)
+        assertEquals(
+            mapOf("tasks" to "bounded", "day_planning" to "bounded"),
+            patch.autonomy_by_domain
+        )
+        assertEquals("bounded", patch.autonomy_level)
+    }
+
+    @Test fun disablingOneDomainKeepsTheOtherBoundedDomain() {
+        val current = remote.copy(
+            autonomy_level = "consultative",
+            autonomy_by_domain = mapOf("tasks" to "bounded", "day_planning" to "bounded")
+        )
+        val patch = AgentSettingsIntent(
+            autonomyByDomain = mapOf("tasks" to "consultative")
+        ).patch(current)
+        assertEquals(
+            mapOf("tasks" to "consultative", "day_planning" to "bounded"),
+            patch.autonomy_by_domain
+        )
+        assertEquals("consultative", patch.autonomy_level)
+    }
+
+    @Test fun legacyBoundedIntentPreservesBothPreviouslySupportedCapabilities() {
+        val patch = AgentSettingsIntent(autonomyLevel = "bounded")
+            .patch(remote.copy(autonomy_by_domain = null))
+        assertEquals(
+            mapOf("tasks" to "bounded", "day_planning" to "bounded"),
+            patch.autonomy_by_domain
+        )
+    }
+
+    @Test fun legacyManualModeIsPreservedPerDomain() {
+        val patch = AgentSettingsIntent(autonomyLevel = "manual")
+            .patch(remote.copy(autonomy_by_domain = null))
+        assertEquals(
+            mapOf("tasks" to "manual", "day_planning" to "manual"),
+            patch.autonomy_by_domain
+        )
+        assertEquals("manual", patch.autonomy_level)
+    }
+
     @Test fun clearingQuietHoursDoesNotSerializeStaleBounds() {
         val intent = AgentSettingsIntent(quietStart = "22:00:00", quietEnd = "08:00:00")
             .merge(AgentSettingsIntent(clearQuiet = true))

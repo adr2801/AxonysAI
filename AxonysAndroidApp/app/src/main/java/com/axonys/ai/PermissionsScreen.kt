@@ -60,6 +60,18 @@ fun PermissionsScreen(
 ) {
     val mandatoryGranted = permissions.filter { it.mandatory }.all { it.granted }
 
+    // État relu depuis Android (Phase 0) : jamais purement déclaratif pour
+    // une permission système déjà accordée/refusée hors de cet écran.
+    val permissionContext = androidx.compose.ui.platform.LocalContext.current
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            val granted = androidx.core.content.ContextCompat.checkSelfPermission(
+                permissionContext, android.Manifest.permission.POST_NOTIFICATIONS
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            onPermissionStatusChanged("notifications", granted)
+        }
+    }
+
     // Lanceur de pop-up systeme Android pour une ou plusieurs permissions.
     val requestPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -94,7 +106,7 @@ fun PermissionsScreen(
         item {
             AxonysScreenTitle(
                 title = "Permissions",
-                subtitle = "Axonys a besoin de certains acces pour fonctionner."
+                subtitle = "Axonys a besoin de certains accès pour fonctionner."
             )
 
             Spacer(modifier = Modifier.height(8.dp))
@@ -170,7 +182,7 @@ fun PermissionsScreen(
             if (!mandatoryGranted) {
                 Spacer(modifier = Modifier.height(8.dp))
                 AxonysCaption(
-                    text = "Les permissions obligatoires sont requises pour acceder a l'application."
+                    text = "Les permissions obligatoires sont requises pour accéder à l'application."
                 )
             }
         }
@@ -192,25 +204,8 @@ fun defaultOnboardingPermissions(): List<OnboardingPermission> {
             id = "notifications",
             label = "Notifications",
             why = "Briefings, rappels et heures calmes.",
-            mandatory = true,
-        ),
-        OnboardingPermission(
-            id = "google_identity",
-            label = "Compte Google",
-            why = "Lier votre fiche à votre compte pour la reprise multi-appareils.",
-            mandatory = true,
-        ),
-        OnboardingPermission(
-            id = "location_foreground",
-            label = "Localisation en premier plan",
-            why = "Briefing contextuel (météo, trajets) si vous l'activez.",
-            mandatory = false,
-        ),
-        OnboardingPermission(
-            id = "calendar_read",
-            label = "Agenda (lecture)",
-            why = "Préparation de journée (demandée après le récapitulatif, accès séparé).",
             mandatory = false,
         ),
     )
 }
+

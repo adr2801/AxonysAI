@@ -31,13 +31,46 @@ import com.axonys.ai.DreamDiaryEntry
 import com.axonys.ai.DreamHypothesis
 import com.axonys.ai.DreamSettings
 import com.axonys.ai.MainViewModel
+import com.axonys.ai.ui.components.AxonysColors
 import kotlinx.coroutines.launch
+
+/** Jour lisible « JJ/MM/AAAA » depuis une date brute ou ISO (Phase 9). */
+private fun dreamDayLabel(value: String?): String {
+    val raw = value.orEmpty()
+    return if (raw.length >= 10 && raw[4] == '-' && raw[7] == '-') {
+        "${raw.substring(8, 10)}/${raw.substring(5, 7)}/${raw.substring(0, 4)}"
+    } else {
+        com.axonys.ai.TaskDeadlineCodec.displayLoose(raw)
+    }
+}
+
+private fun hypothesisStatusLabel(status: String): String = when (status) {
+    "proposed" -> "Proposée"
+    "testing" -> "En test"
+    "adopted" -> "Adoptée"
+    "dismissed" -> "Ignorée"
+    "expired" -> "Expirée"
+    else -> "État inconnu"
+}
+
+private fun dreamPhaseLabel(phase: String): String = when (phase.lowercase()) {
+    "light" -> "LÉGER"
+    "rem" -> "REM"
+    "deep" -> "PROFOND"
+    else -> phase.replace('_', ' ').uppercase()
+}
+
+private fun dreamHypothesisTypeLabel(type: String): String = when (type.lowercase()) {
+    "skill" -> "COMPÉTENCE"
+    "routine" -> "ROUTINE"
+    "prompt", "instruction" -> "INSTRUCTION"
+    else -> type.replace('_', ' ').uppercase()
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun IdeasScreen(
-    viewModel: MainViewModel,
-    onNavigateToPage: (Int) -> Unit
+    viewModel: MainViewModel
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
@@ -56,6 +89,13 @@ fun IdeasScreen(
     val patternsCount = viewModel.dreamCompressions?.compressions?.size ?: 0
     val hypothesesCount = viewModel.dreamHypotheses?.hypotheses?.size ?: 0
     val pendingHypotheses = viewModel.dreamHypotheses?.hypotheses?.count { it.status == "proposed" } ?: 0
+    // File unique « À traiter » (audit UI v14) : les hypothèses proposées
+    // d'abord (récentes en premier), le reste en historique ci-dessous.
+    val pendingHypothesesList = (viewModel.dreamHypotheses?.hypotheses ?: emptyList())
+        .filter { it.status == "proposed" }
+        .sortedByDescending { it.created_at }
+    val decidedHypotheses = (viewModel.dreamHypotheses?.hypotheses ?: emptyList())
+        .filter { it.status != "proposed" }
     val diaryCount = viewModel.dreamDiary?.entries?.size ?: 0
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -80,7 +120,7 @@ fun IdeasScreen(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            "Le rêve d'Axonys : simulations, patterns, hypothèses",
+                            "Ce qu'Axonys a préparé pendant son rêve — à décider, tester ou ignorer.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -101,14 +141,34 @@ fun IdeasScreen(
                 }
             }
 
+            // ─── File unique priorisée : hypothèses à décider ───
+            item {
+                if (pendingHypothesesList.isNotEmpty()) {
+                    SectionHeader(
+                        title = "À traiter",
+                        subtitle = "${pendingHypothesesList.size} hypothèse(s) à décider — les plus récentes d'abord",
+                        icon = Icons.Filled.LightbulbCircle,
+                        accent = AxonysColors.Amber
+                    )
+                }
+            }
+            items(pendingHypothesesList) { hypothesis ->
+                HypothesisCard(
+                    hypothesis = hypothesis,
+                    onTest = { viewModel.testDreamHypothesis(hypothesis.id) },
+                    onAdopt = { viewModel.adoptDreamHypothesis(hypothesis.id) },
+                    onDismiss = { viewModel.dismissDreamHypothesis(hypothesis.id) }
+                )
+            }
+
             // ─── Section : Rêves — Candidats (Light) ───
             item {
                 if (candidatesCount > 0) {
                     SectionHeader(
-                        title = "Rêves — Candidats (Light)",
-                        subtitle = "$candidatesCount dry-runs prometteurs",
+                        title = "Candidats du rêve",
+                        subtitle = "$candidatesCount essais prometteurs",
                         icon = Icons.Filled.PlayCircle,
-                        accent = Color(0xFF8B5CF6) // violet
+                        accent = AxonysColors.Emerald // primary action color
                     )
                 }
             }
@@ -124,10 +184,10 @@ fun IdeasScreen(
             item {
                 if (patternsCount > 0) {
                     SectionHeader(
-                        title = "Rêves — Patterns (REM)",
+                        title = "Motifs repérés",
                         subtitle = "$patternsCount compressions",
                         icon = Icons.Filled.Info,
-                        accent = Color(0xFF06B6D4) // cyan
+                        accent = MaterialTheme.colorScheme.secondary
                     )
                 }
             }
@@ -135,18 +195,18 @@ fun IdeasScreen(
                 CompressionCard(compression = compression)
             }
 
-            // ─── Section : Idées — Hypothèses (Deep) ───
+            // ─── Section : hypothèses déjà traitées ───
             item {
-                if (hypothesesCount > 0) {
+                if (decidedHypotheses.isNotEmpty()) {
                     SectionHeader(
-                        title = "Idées — Hypothèses (Deep)",
-                        subtitle = "$hypothesesCount hypothèses ($pendingHypotheses à décider)",
+                        title = "Hypothèses déjà traitées",
+                        subtitle = "${decidedHypotheses.size} hypothèse(s) décidée(s)",
                         icon = Icons.Filled.LightbulbCircle,
-                        accent = Color(0xFFF59E0B) // amber
+                        accent = AxonysColors.Amber
                     )
                 }
             }
-            items(viewModel.dreamHypotheses?.hypotheses ?: emptyList()) { hypothesis ->
+            items(decidedHypotheses) { hypothesis ->
                 HypothesisCard(
                     hypothesis = hypothesis,
                     onTest = { viewModel.testDreamHypothesis(hypothesis.id) },
@@ -159,10 +219,10 @@ fun IdeasScreen(
             item {
                 if (diaryCount > 0) {
                     SectionHeader(
-                        title = "Dream Diary",
+                        title = "Journal des rêves",
                         subtitle = "$diaryCount entrées",
                         icon = Icons.Filled.Edit,
-                        accent = Color(0xFF10B981) // emerald
+                        accent = AxonysColors.Emerald
                     )
                 }
             }
@@ -227,7 +287,7 @@ private fun CandidateCard(
     onTest: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    val accent = Color(0xFF8B5CF6)
+    val accent = AxonysColors.Emerald
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(
@@ -242,7 +302,7 @@ private fun CandidateCard(
             ) {
                 Column {
                     Text(
-                        "Dry-run: ${candidate.job_type}",
+                        "Essai à blanc : ${candidate.job_type.replace('_', ' ')}",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = accent
@@ -280,7 +340,9 @@ private fun CandidateCard(
 
 @Composable
 private fun CompressionCard(compression: DreamCompression) {
-    val accent = Color(0xFF06B6D4)
+    val accent = MaterialTheme.colorScheme.secondary
+    val gapAccent = AxonysColors.Amber
+    val skillAccent = AxonysColors.Emerald
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(
@@ -301,7 +363,7 @@ private fun CompressionCard(compression: DreamCompression) {
                         color = accent
                     )
                     Text(
-                        "Fenêtre: ${compression.window_start?.substring(0, 10)} → ${compression.window_end?.substring(0, 10)}",
+                        "Fenêtre : ${dreamDayLabel(compression.window_start)} → ${dreamDayLabel(compression.window_end)}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -330,7 +392,7 @@ private fun CompressionCard(compression: DreamCompression) {
                     gaps?.let { g ->
                         g.forEach { gap ->
                             Row(modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
-                                Icon(Icons.Filled.LightbulbCircle, contentDescription = null, tint = Color(0xFFF59E0B), modifier = Modifier.size(16.dp).padding(end = 8.dp))
+                                Icon(Icons.Filled.LightbulbCircle, contentDescription = null, tint = gapAccent, modifier = Modifier.size(16.dp).padding(end = 8.dp))
                                 Text(gap as String, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                             }
                         }
@@ -338,7 +400,7 @@ private fun CompressionCard(compression: DreamCompression) {
                     skills?.let { s ->
                         s.forEach { skill ->
                             Row(modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
-                                Icon(Icons.Filled.PlayCircle, contentDescription = null, tint = Color(0xFF8B5CF6), modifier = Modifier.size(16.dp).padding(end = 8.dp))
+                                Icon(Icons.Filled.PlayCircle, contentDescription = null, tint = skillAccent, modifier = Modifier.size(16.dp).padding(end = 8.dp))
                                 val name = (skill as? Map<*, *>)?.get("name") as? String ?: ""
                                 Text(name, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                             }
@@ -357,11 +419,26 @@ private fun HypothesisCard(
     onAdopt: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    val accent = Color(0xFFF59E0B)
+    var confirmAdoption by remember { mutableStateOf(false) }
+    if (confirmAdoption) {
+        AxonysDialog(
+            title = "Adopter cette hypothèse ?",
+            message = "Axonys créera l’objet proposé (${hypothesis.hypothesis_type}) avec les arguments du rêve. Tu pourras ensuite le mettre en pause ou l’annuler.",
+            confirmLabel = "Adopter",
+            dismissLabel = "Annuler",
+            danger = false,
+            onDismiss = { confirmAdoption = false },
+            onConfirm = {
+                confirmAdoption = false
+                onAdopt()
+            }
+        )
+    }
+    val accent = AxonysColors.Amber
     val statusColor = when (hypothesis.status) {
         "proposed" -> accent
-        "testing" -> Color(0xFF06B6D4)
-        "adopted" -> Color(0xFF10B981)
+        "testing" -> MaterialTheme.colorScheme.secondary
+        "adopted" -> AxonysColors.Emerald
         "dismissed" -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
         "expired" -> MaterialTheme.colorScheme.error
         else -> MaterialTheme.colorScheme.onSurfaceVariant
@@ -384,7 +461,7 @@ private fun HypothesisCard(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Badge(
-                            label = hypothesis.hypothesis_type.uppercase(),
+                            label = dreamHypothesisTypeLabel(hypothesis.hypothesis_type),
                             color = accent.copy(alpha = 0.15f),
                             textColor = accent
                         )
@@ -408,7 +485,7 @@ private fun HypothesisCard(
                         modifier = Modifier.padding(top = 4.dp)
                     ) {
                         Badge(
-                            label = hypothesis.status,
+                            label = hypothesisStatusLabel(hypothesis.status),
                             color = statusColor.copy(alpha = 0.15f),
                             textColor = statusColor
                         )
@@ -433,9 +510,9 @@ private fun HypothesisCard(
                             Text("Tester", color = accent)
                             Icon(Icons.Filled.PlayCircle, contentDescription = null, tint = accent, modifier = Modifier.padding(start = 4.dp))
                         }
-                        TextButton(onClick = onAdopt) {
-                            Text("Adopter", color = Color(0xFF10B981))
-                            Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = Color(0xFF10B981), modifier = Modifier.padding(start = 4.dp))
+                        TextButton(onClick = { confirmAdoption = true }) {
+                            Text("Adopter", color = AxonysColors.Emerald)
+                            Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = AxonysColors.Emerald, modifier = Modifier.padding(start = 4.dp))
                         }
                         TextButton(onClick = onDismiss) {
                             Text("Ignorer", color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -443,9 +520,9 @@ private fun HypothesisCard(
                         }
                     }
                     "testing" -> {
-                        TextButton(onClick = onAdopt) {
-                            Text("Adopter", color = Color(0xFF10B981))
-                            Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = Color(0xFF10B981), modifier = Modifier.padding(start = 4.dp))
+                        TextButton(onClick = { confirmAdoption = true }) {
+                            Text("Adopter", color = AxonysColors.Emerald)
+                            Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = AxonysColors.Emerald, modifier = Modifier.padding(start = 4.dp))
                         }
                         TextButton(onClick = onDismiss) {
                             Text("Ignorer", color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -464,7 +541,7 @@ private fun HypothesisCard(
 
 @Composable
 private fun DiaryCard(entry: DreamDiaryEntry) {
-    val accent = Color(0xFF10B981)
+    val accent = AxonysColors.Emerald
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(
@@ -482,13 +559,13 @@ private fun DiaryCard(entry: DreamDiaryEntry) {
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Badge(
-                            label = entry.phase.uppercase(),
+                            label = dreamPhaseLabel(entry.phase),
                             color = accent.copy(alpha = 0.15f),
                             textColor = accent
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            entry.dream_date,
+                            dreamDayLabel(entry.dream_date),
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurface
@@ -500,11 +577,6 @@ private fun DiaryCard(entry: DreamDiaryEntry) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                Badge(
-                    label = entry.phase,
-                    color = accent.copy(alpha = 0.15f),
-                    textColor = accent
-                )
             }
 
             // Markdown content preview

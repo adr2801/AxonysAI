@@ -30,7 +30,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -41,10 +40,11 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import com.axonys.ai.ui.components.AxonysCaption
-import com.axonys.ai.ui.components.AxonysEmptyState
+import com.axonys.ai.ui.components.AxonysOutlinedButton
 import com.axonys.ai.ui.components.AxonysPrimaryButton
 import com.axonys.ai.ui.components.AxonysRadii
 import com.axonys.ai.ui.components.AxonysScreenTitle
+import com.axonys.ai.ui.components.AxonysMenuButton
 import com.axonys.ai.ui.components.AxonysSection
 import com.axonys.ai.ui.components.AxonysSliderRow
 import com.axonys.ai.ui.components.AxonysSpacing
@@ -53,6 +53,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -75,19 +76,19 @@ fun PrioritizerScreen(
     onTaskReminderChange: (TaskItem, Int) -> Unit = { _, _ -> },
     onTaskRepeatChange: (TaskItem, String?) -> Unit = { _, _ -> },
     focusedTaskId: Int? = null,
-    onFocusedTaskShown: (Int) -> Unit = {}
+    onFocusedTaskShown: (Int) -> Unit = {},
+    // Bouton tiroir en haut à gauche (retour appareil 18/12) ; défaut
+    // neutre pour les aperçus/tests, branché depuis MainScreen.
+    onOpenMenu: () -> Unit = {}
 ) {
-    val accentColor = if (MaterialTheme.colorScheme.background.luminance() > 0.5f) {
-        Color(0xFFB39DDB)
-    } else {
-        MaterialTheme.colorScheme.primary
-    }
+    val accentColor = MaterialTheme.colorScheme.primary
     var taskName by remember { mutableStateOf("") }
     var deadline by remember { mutableStateOf<String?>(null) }
     var reminderMinutes by remember { mutableStateOf(15) }
     var repeatRule by remember { mutableStateOf<String?>(null) }
     var repeatUntil by remember { mutableStateOf<String?>(null) }
     val context = LocalContext.current
+    var deadlineError by remember { mutableStateOf<String?>(null) }
     var urgency by remember { mutableStateOf(5f) }
     var importance by remember { mutableStateOf(5f) }
     var duration by remember { mutableStateOf(5f) }
@@ -100,6 +101,8 @@ fun PrioritizerScreen(
         val targetId = focusedTaskId ?: return@LaunchedEffect
         val taskIndex = tasks.indexOfFirst { it.id == targetId }
         if (taskIndex >= 0) {
+            // L'en-tête (saisie + titre de liste) est l'item 0 : les tâches
+            // commencent à l'index 1.
             listState.animateScrollToItem(taskIndex + 1)
             highlightedTaskId = targetId
             delay(2400)
@@ -115,6 +118,11 @@ fun PrioritizerScreen(
         contentPadding = PaddingValues(top = AxonysSpacing.lg, bottom = AxonysSpacing.xl)
     ) {
         item {
+            // Bouton tiroir en haut à gauche, seul sur sa ligne (même
+            // place sur toutes les pages, retour appareil 18/12) : le
+            // titre reste aligné au bord gauche avec le contenu dessous.
+            AxonysMenuButton(onClick = onOpenMenu)
+            Spacer(modifier = Modifier.height(AxonysSpacing.lg))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -122,17 +130,25 @@ fun PrioritizerScreen(
             ) {
                 AxonysScreenTitle(
                     title = "Priorités",
-                    subtitle = "Organisez votre journée",
+                    subtitle = "Organise ta journée",
                     modifier = Modifier.weight(1f)
                 )
             }
             Spacer(modifier = Modifier.height(AxonysSpacing.lg))
-            AxonysPrimaryButton(
-                text = "Briefing impromptu",
-                onClick = { onImpromptuBriefing() },
-                modifier = Modifier.fillMaxWidth().height(56.dp)
+            // Ordre voulu (correction Antoine 17/12, appliquée telle quelle) :
+            // 1) SAISIE PERSONNELLE d'abord, toujours visible — établir
+            //    soi-même ses priorités est la fonction de base ; le défaut
+            //    précédent n'était pas le formulaire mais la LISTE au-dessus.
+            // 2) Ta liste ensuite.
+            // 3) Les propositions préparées par Axonys EN COMPLÉMENT, jamais
+            //    à la place de la saisie (l'écran vide « demande-moi de
+            //    préparer » supprimait la mauvaise chose).
+            Text(
+                "Ta priorité",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurface
             )
-            Spacer(modifier = Modifier.height(AxonysSpacing.md))
+            Spacer(modifier = Modifier.height(AxonysSpacing.sm))
             OutlinedTextField(
                 value = taskName,
                 onValueChange = { taskName = it },
@@ -150,13 +166,55 @@ fun PrioritizerScreen(
                     cursorColor = MaterialTheme.colorScheme.primary
                 )
             )
-            Spacer(modifier = Modifier.height(AxonysSpacing.lg))
-            AxonysSliderRow("Urgence", urgency, accentColor) { urgency = it }
-            AxonysSliderRow("Importance", importance, accentColor) { importance = it }
-            AxonysSliderRow("Durée", duration, accentColor) { duration = it }
-            AxonysSliderRow("Envie", envy, accentColor) { envy = it }
-            AxonysSliderRow("Énergie", energy, accentColor) { energy = it }
-            TextButton(onClick = { pickTaskDeadline(context) { deadline = it } }) {
+            // Critères de classement : optionnels et repliés par défaut
+            // (Priorités sans curseurs imposés) ; le score par défaut
+            // (5/5 partout) reste calculé sur l'appareil à l'ajout.
+            var showCriteria by rememberSaveable { mutableStateOf(false) }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "Critères de classement (optionnel)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                IconButton(onClick = { showCriteria = !showCriteria }) {
+                    if (showCriteria) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = "Masquer les critères",
+                            tint = accentColor
+                        )
+                    } else {
+                        Text(
+                            "+",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = accentColor
+                        )
+                    }
+                }
+            }
+            if (showCriteria) {
+                AxonysCaption(
+                    text = "Le score de priorité (0 à 100) est calculé " +
+                        "sur ton appareil à partir de ces cinq curseurs."
+                )
+                AxonysSliderRow("Urgence", urgency, accentColor) { urgency = it }
+                AxonysSliderRow("Importance", importance, accentColor) { importance = it }
+                AxonysSliderRow("Durée", duration, accentColor) { duration = it }
+                AxonysSliderRow("Envie", envy, accentColor) { envy = it }
+                AxonysSliderRow("Énergie", energy, accentColor) { energy = it }
+            }
+            deadlineError?.let { error ->
+                Text(error, style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error)
+            }
+            TextButton(onClick = {
+                pickTaskDeadline(context, onSelected = { deadline = it; deadlineError = null },
+                    onError = { deadlineError = it })
+            }) {
                 Text(deadline?.let(TaskDeadlineCodec::display) ?: "Ajouter une échéance (facultatif)")
             }
             if (deadline != null) TextButton(onClick = { deadline = null }) { Text("Sans échéance") }
@@ -179,7 +237,10 @@ fun PrioritizerScreen(
                 Text("Répéter : ${TaskReminderLabels.repeatLabel(repeatRule)}")
             }
             if (repeatRule != null) {
-                TextButton(onClick = { pickTaskDeadline(context) { repeatUntil = it } }) {
+                TextButton(onClick = {
+                    pickTaskDeadline(context, onSelected = { repeatUntil = it; deadlineError = null },
+                        onError = { deadlineError = it })
+                }) {
                     Text(repeatUntil?.let { "Jusqu'au ${TaskDeadlineCodec.display(it)}" } ?: "Jusqu'au… (facultatif)")
                 }
                 if (repeatUntil != null) TextButton(onClick = { repeatUntil = null }) { Text("Sans fin") }
@@ -208,20 +269,25 @@ fun PrioritizerScreen(
                         reminderMinutes = 15
                         repeatRule = null
                         repeatUntil = null
+                        urgency = 5f
+                        importance = 5f
+                        duration = 5f
+                        envy = 5f
+                        energy = 5f
                     }
                 },
                 modifier = Modifier.fillMaxWidth().height(56.dp).padding(top = AxonysSpacing.sm)
             )
             Spacer(modifier = Modifier.height(AxonysSpacing.xl))
-            AxonysSection(title = "Votre liste", count = tasks.size.takeIf { it > 0 }) {
+            // 2) Ta liste, sous ta saisie.
+            AxonysSection(title = "Ta liste", count = tasks.size) {
                 if (tasks.isEmpty()) {
-                    AxonysEmptyState(
-                        title = "Aucune priorité",
-                        subtitle = "Ajoutez votre première tâche ci-dessus."
+                    AxonysCaption(
+                        text = "Aucune priorité pour le moment : la tienne " +
+                            "se crée ci-dessus."
                     )
                 }
             }
-            Spacer(modifier = Modifier.height(AxonysSpacing.sm))
         }
         itemsIndexed(
             items = tasks,
@@ -235,6 +301,26 @@ fun PrioritizerScreen(
                     task, onTaskDeadlineChange, { onTaskComplete(task) }, { onTaskDelete(task) },
                     onTaskReminderChange, onTaskRepeatChange,
                     highlighted = task.id != null && task.id == highlightedTaskId
+                )
+            }
+        }
+        // 3) Propositions préparées EN COMPLÉMENT de la saisie personnelle :
+        // Axonys prépare depuis calendrier, mails, suivis et échéances —
+        // à confirmer, jamais créé à ta place, jamais l'écran principal.
+        item {
+            Spacer(modifier = Modifier.height(AxonysSpacing.xl))
+            AxonysSection(title = "Préparées par Axonys") {
+                AxonysCaption(
+                    text = "En complément de ta saisie : Axonys peut préparer " +
+                        "des propositions depuis ton calendrier, tes mails, " +
+                        "tes suivis et tes échéances. Elles arrivent pour " +
+                        "confirmation — rien n'est créé sans toi."
+                )
+                Spacer(modifier = Modifier.height(AxonysSpacing.sm))
+                AxonysOutlinedButton(
+                    text = "Demander une préparation",
+                    onClick = { onImpromptuBriefing() },
+                    modifier = Modifier.fillMaxWidth()
                 )
             }
         }
@@ -252,6 +338,7 @@ fun TaskCard(
     highlighted: Boolean = false
 ) {
     val context = LocalContext.current
+    var deadlineError by remember { mutableStateOf<String?>(null) }
     val taskScore = task.score ?: 0.0
     // Barre de score : rouge système si urgent, ambre si moyen, zinc si bas
     // (une basse priorité n'est pas un succès : adieu le vert néon).
@@ -281,7 +368,7 @@ fun TaskCard(
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        "● ${(task.score ?: 0.0).toInt()}% prioritaire",
+                        "● Priorité ${(task.score ?: 0.0).toInt()}/100",
                         style = MaterialTheme.typography.bodySmall.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace),
                         color = accentColor
                     )
@@ -291,11 +378,15 @@ fun TaskCard(
                     task.repeat_until?.let { AxonysCaption(text = "Jusqu'au ${TaskDeadlineCodec.display(it)}") }
                     if (task.id != null) {
                         Row {
-                            TextButton(onClick = { pickTaskDeadline(context) { onDeadlineChange(task, it) } }, contentPadding = PaddingValues(0.dp)) { Text("Échéance", style = MaterialTheme.typography.labelSmall) }
+                            TextButton(onClick = { pickTaskDeadline(context, onSelected = { onDeadlineChange(task, it); deadlineError = null }, onError = { deadlineError = it }) }, contentPadding = PaddingValues(0.dp)) { Text("Échéance", style = MaterialTheme.typography.labelSmall) }
                             if (task.due_at != null) {
                                 Spacer(modifier = Modifier.width(8.dp))
                                 TextButton(onClick = { onDeadlineChange(task, null) }, contentPadding = PaddingValues(0.dp)) { Text("Retirer", style = MaterialTheme.typography.labelSmall) }
                             }
+                        }
+                        deadlineError?.let { error ->
+                            Text(error, style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error)
                         }
                         Row {
                             TextButton(onClick = {

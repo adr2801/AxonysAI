@@ -15,6 +15,8 @@ data class AgentSettingsIntent(
     val clearQuiet: Boolean? = null,
     val briefingTime: String? = null,
     val autonomyLevel: String? = null,
+    val autonomyByDomain: Map<String, String>? = null,
+    val autonomyLevels: Map<String, Int>? = null,
     val notifStyle: String? = null,
     val scenarioChanges: Map<String, Boolean> = emptyMap()
 ) {
@@ -27,14 +29,46 @@ data class AgentSettingsIntent(
         clearQuiet = newer.clearQuiet ?: if (newer.quietStart != null) false else clearQuiet,
         briefingTime = newer.briefingTime ?: briefingTime,
         autonomyLevel = newer.autonomyLevel ?: autonomyLevel,
+        autonomyByDomain = if (newer.autonomyLevel != null) null
+            else autonomyByDomain.orEmpty() + newer.autonomyByDomain.orEmpty(),
+        autonomyLevels = autonomyLevels.orEmpty() + newer.autonomyLevels.orEmpty(),
         notifStyle = newer.notifStyle ?: notifStyle,
         scenarioChanges = scenarioChanges + newer.scenarioChanges
     )
 
     fun patch(remote: AgentSettings): AgentSettingsPatch {
+        require(this.autonomyByDomain.orEmpty().all { (domain, level) ->
+            AgentAutonomyDomain.entries.any { it.key == domain } &&
+                level in setOf("consultative", "bounded", "manual")
+        }) { "Réglage d’autonomie par domaine invalide." }
+        require(this.autonomyLevels.orEmpty().all { (domain, level) ->
+            AgentAutonomyLevelDomain.entries.any { it.key == domain } && level in 0..5
+        }) { "Niveau d’autonomie invalide (0 à 5)." }
         val scenarios = remote.scenarios.toMutableSet()
         scenarioChanges.forEach { (scenario, selected) ->
             if (selected) scenarios.add(scenario) else scenarios.remove(scenario)
+        }
+        val autonomyByDomain = remote.effectiveAutonomyByDomain().toMutableMap()
+        if (autonomyLevel != null) {
+            val level = if (autonomyLevel in setOf("bounded", "manual")) autonomyLevel else "consultative"
+            AgentAutonomyDomain.entries.forEach { autonomyByDomain[it.key] = level }
+        }
+        autonomyByDomain.putAll(this.autonomyByDomain.orEmpty())
+        val mergedLevels = remote.effectiveAutonomyLevels().toMutableMap()
+        if (autonomyLevel != null) {
+            val derived = if (autonomyLevel == "bounded") 3 else 1
+            mergedLevels["tasks"] = derived
+            mergedLevels["day_planning"] = derived
+        }
+        mergedLevels.putAll(this.autonomyLevels.orEmpty())
+        val autonomyChanged = autonomyLevel != null || !this.autonomyByDomain.isNullOrEmpty()
+        val legacyAutonomyLevel = when {
+            !autonomyChanged -> null
+            !this.autonomyByDomain.isNullOrEmpty() -> {
+                val levels = autonomyByDomain.values.toSet()
+                if (levels.size == 1) levels.first() else "consultative"
+            }
+            else -> autonomyLevel
         }
         return AgentSettingsPatch(
             enabled = enabled ?: remote.enabled,
@@ -46,7 +80,11 @@ data class AgentSettingsIntent(
             clear_quiet_hours = clearQuiet,
             briefing_time = briefingTime,
             scenarios = if (scenarioChanges.isEmpty()) null else scenarios.toList(),
-            autonomy_level = autonomyLevel,
+            autonomy_level = legacyAutonomyLevel,
+            autonomy_by_domain = if (autonomyChanged) autonomyByDomain else null,
+            autonomy_levels = if (autonomyChanged || !this.autonomyLevels.isNullOrEmpty()) {
+                mergedLevels
+            } else null,
             notif_style = notifStyle
         )
     }

@@ -170,11 +170,20 @@ class AxonysToolbox(
                 return "Connecte ton compte Google pour utiliser cet outil."
             }
             if (name in backendTools) {
+                // Hors ligne, les outils backend sont injoignables : le dire
+                // clairement plutôt que de laisser remonter une erreur réseau
+                // anglaise brute au modèle local.
+                if (!allowRemoteContext) {
+                    return "Cet outil nécessite une connexion Internet (mode hors ligne)."
+                }
                 // L'intercepteur HTTP lit le cache non bloquant : on le
                 // rafraîchit avant l'appel, sinon il part sans Bearer une fois
                 // le cache expiré.
                 AuthManager.getFreshIdentityToken(context)
-                return repository.executeBackendTool(name, args, googleToken)
+                return runCatching { repository.executeBackendTool(name, args, googleToken) }
+                    .getOrElse {
+                        "Outil temporairement indisponible : vérifie ta connexion et réessaie."
+                    }
             }
 
             when (name) {
@@ -196,7 +205,8 @@ class AxonysToolbox(
                 }
                 
                 "add_task" -> {
-                    val nameArg = args["name"]?.toString() ?: return "Erreur: nom manquant"
+                    val nameArg = args["name"]?.toString()?.trim()?.take(500)
+                        ?.takeIf { it.isNotEmpty() } ?: return "Erreur: nom manquant"
                     repository.addTask(userId, TaskRequest(
                         name = nameArg,
                         urgency = ((args["urgency"] as? Number)?.toInt() ?: 5).coerceIn(0, 10),
@@ -221,7 +231,7 @@ class AxonysToolbox(
                     if (matches.isEmpty()) return "Aucune tâche ne porte exactement ce nom."
                     if (matches.size > 1) return "Plusieurs tâches portent ce nom. Précise laquelle avant de supprimer."
                     val taskId = matches.single().id ?: return "Cette tâche n’a pas encore d’identifiant serveur. Réessaie après synchronisation."
-                    val result = repository.deleteTask(userId, mapOf("id" to taskId))
+                    val result = repository.deleteTask(userId, TaskIdRequest(taskId))
                     if (result.status !in setOf("deleted", "already_absent")) return "La suppression n’a pas été confirmée."
                     "Tâche supprimée : $nameArg"
                 }
@@ -428,7 +438,9 @@ class AxonysToolbox(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            "Erreur: ${e.message}"
+            // Jamais le message réseau brut (anglais, technique) dans la
+            // réponse du modèle local : un libellé sobre et actionnable.
+            "Erreur d'exécution de l'outil. Réessaie ou reformule la demande."
         }
     }
     

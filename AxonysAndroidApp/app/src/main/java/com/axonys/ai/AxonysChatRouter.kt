@@ -72,8 +72,10 @@ internal object ChatRoutePolicy {
             toolDomainMarkers.any(normalized::contains)
     }
 
-    fun shouldRouteToCloud(prompt: String, mlpDecision: Boolean): Boolean =
-        mlpDecision || requiresFreshInformation(prompt) || requiresToolAccess(prompt)
+    fun shouldRouteToCloud(prompt: String, mlpDecision: Boolean, hasImage: Boolean = false): Boolean =
+        // Le modèle local est texte seul : une image jointe ne doit jamais
+        // lui être présentée comme vue. En ligne, elle part au cloud.
+        hasImage || mlpDecision || requiresFreshInformation(prompt) || requiresToolAccess(prompt)
 }
 
 class AxonysChatRouter(
@@ -95,11 +97,13 @@ class AxonysChatRouter(
     fun routeMessage(
         request: ChatRequest,
         mlpDecision: Boolean, // True = requête complexe : serveur prioritaire.
-        localConversationContext: String = ""
+        localConversationContext: String = "",
+        forceCloud: Boolean = false
     ): Flow<StreamChunk> {
         val hasInternet = hasValidatedInternet()
+        val hasImage = !request.image_base64.isNullOrBlank()
 
-        return if (ChatRoutePolicy.shouldRouteToCloud(request.prompt, mlpDecision) && hasInternet) {
+        return if ((forceCloud || ChatRoutePolicy.shouldRouteToCloud(request.prompt, mlpDecision, hasImage)) && hasInternet) {
             // Requête complexe ou dépendante de faits récents : serveur prioritaire.
             flow {
                 // L'intercepteur lit le cache non bloquant : on le rafraîchit
@@ -114,7 +118,14 @@ class AxonysChatRouter(
                 var tokenEmitted = false
                 try {
                     localIntelligence.generateResponseWithUser(
-                        request.prompt,
+                        // Hors ligne avec image : le modèle local ne la voit
+                        // pas — le lui dire pour qu'il ne décrive rien au hasard.
+                        if (hasImage) {
+                            "[Image jointe non visible par le modèle local hors ligne : dis-le clairement à l'utilisateur au lieu de décrire l'image.]\n" +
+                                request.prompt
+                        } else {
+                            request.prompt
+                        },
                         request.user_id,
                         allowRemoteContext = hasInternet,
                         googleToken = request.google_token,
@@ -125,14 +136,16 @@ class AxonysChatRouter(
                             tokenEmitted = true
                         }
                     // Fin du flux local : signaler la fin
-                    if (tokenEmitted) emit(StreamChunk(chunk = "", done = true))
+                    if (tokenEmitted) emit(StreamChunk(chunk = "", done = true, status = "complete"))
                     else throw IllegalStateException("local_empty")
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (failure: Throwable) {
                     Log.e("AxonysChatRouter", "Local inference failed", failure)
                     if (tokenEmitted) {
-                        emit(StreamChunk(chunk = "", done = true))
+                        // Un échec après émission laisse un partiel : jamais
+                        // un `done` silencieux qui le ferait passer pour complet.
+                        emit(StreamChunk(chunk = "", done = true, status = "interrupted"))
                     } else if (hasInternet) {
                         // Connexion disponible : fallback serveur si le modèle local est absent.
                         AuthManager.getFreshIdentityToken(appContext)

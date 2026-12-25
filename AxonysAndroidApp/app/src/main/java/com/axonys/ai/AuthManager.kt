@@ -23,15 +23,18 @@ import java.util.concurrent.TimeUnit
 
 class AuthManager(private val activity: ComponentActivity) {
 
-    // Aligné Console (14/10/2026) : scopes NARROWEST pour ce que fait le
-    // client local — gmail.readonly (lecture chat), calendar.events.readonly
-    // (lecture agenda), gmail.compose (envoi sur demande explicite), drive.readonly
-    // (recherche Drive). L'écriture (calendar.events) est ajoutée uniquement via
-    // le flux OAuth serveur (with_write=true) sur demande explicite.
-    // Supprimés : gmail.modify (restreint), calendar.events (write, opt-in serveur),
-    // documents (jamais utilisé), drive.file (ne couvre pas les fichiers utilisateur),
+    // Lecture seule par défaut (audit v9, 11/12/2026) : l'écran annonce la
+    // lecture, aucun scope d'écriture n'est demandé sur l'appareil.
+    // gmail.readonly (lecture chat), calendar.events.readonly (lecture
+    // agenda), drive.readonly (recherche Drive). L'envoi et l'écriture
+    // passent uniquement par le grant OAuth serveur gouverné (dictée exacte
+    // côté chat, with_write=true sur reconnexion explicite) : aucun jeton
+    // d'envoi ne vit sur l'appareil.
+    // Supprimés : le scope d'envoi Gmail (compose local non gouverné), le
+    // scope modify (restreint), l'écriture agenda (opt-in serveur), documents
+    // (jamais utilisé), drive.file (ne couvre pas les fichiers utilisateur),
     // calendar.readonly (plus large que calendar.events.readonly).
-    private val scope = "oauth2:https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/calendar.events.readonly https://www.googleapis.com/auth/gmail.compose https://www.googleapis.com/auth/drive.readonly"
+    private val scope = "oauth2:https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/calendar.events.readonly https://www.googleapis.com/auth/drive.readonly"
 
     var onAuthSuccess: ((String) -> Unit)? = null
     var onError: ((String) -> Unit)? = null
@@ -68,12 +71,12 @@ class AuthManager(private val activity: ComponentActivity) {
             }
         }
 
-    /** Connexion complete : identite + acces Workspace (Gmail, Agenda, Drive,
-     *  composition). Les scopes Workspace sont demandes dans ce flux. */
+    /** Connexion complete : identite + acces Workspace en lecture seule
+     *  (Gmail, Agenda, Drive). Aucun scope d'ecriture n'est demande ici. */
     fun startSignIn() {
         val gso = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
             .requestEmail().requestProfile()
-            .requestScopes(Scope("https://www.googleapis.com/auth/gmail.readonly"), Scope("https://www.googleapis.com/auth/calendar.events.readonly"), Scope("https://www.googleapis.com/auth/gmail.compose"), Scope("https://www.googleapis.com/auth/drive.readonly"))
+            .requestScopes(Scope("https://www.googleapis.com/auth/gmail.readonly"), Scope("https://www.googleapis.com/auth/calendar.events.readonly"), Scope("https://www.googleapis.com/auth/drive.readonly"))
             .requestIdToken(BuildConfig.GOOGLE_CLIENT_ID)
             .build()
         val client = GoogleSignIn.getClient(activity, gso)
@@ -157,7 +160,7 @@ class AuthManager(private val activity: ComponentActivity) {
                     primeIdentityToken(idToken)
                     withContext(Dispatchers.Main) {
                         onIdentitySuccess?.invoke(account.displayName ?: "")
-                        onMessage?.invoke("Compte lie a Axonys.") ?: Toast.makeText(activity, "Compte lie a Axonys.", Toast.LENGTH_SHORT).show()
+                        onMessage?.invoke("Compte lié à Axonys.") ?: Toast.makeText(activity, "Compte lié à Axonys.", Toast.LENGTH_SHORT).show()
                     }
                 }
             } ?: run {
@@ -211,7 +214,7 @@ class AuthManager(private val activity: ComponentActivity) {
     suspend fun getFreshAccessToken(account: GoogleSignInAccount): String? = getFreshToken(activity, account)
 
     companion object {
-        const val OAUTH_SCOPE = "oauth2:https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/calendar.events.readonly https://www.googleapis.com/auth/gmail.compose https://www.googleapis.com/auth/drive.readonly"
+        const val OAUTH_SCOPE = "oauth2:https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/calendar.events.readonly https://www.googleapis.com/auth/drive.readonly"
         @Volatile private var cachedIdentityToken: String? = null
         @Volatile private var cachedIdentityExpiryMs: Long = 0
         private val refreshMutex = kotlinx.coroutines.sync.Mutex()

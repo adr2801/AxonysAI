@@ -5,6 +5,8 @@ import android.net.NetworkCapabilities
 import android.util.Log
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,7 +16,9 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -24,12 +28,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -53,6 +60,9 @@ import com.axonys.ai.ui.components.AxonysSegment
 import com.axonys.ai.ui.components.AxonysSpacing
 import com.axonys.ai.ui.components.AxonysStatusChip
 import com.axonys.ai.ui.components.AxonysTone
+import com.axonys.ai.memoryFactSourceLabel
+import com.axonys.ai.memoryFactConfidenceLabel
+import com.axonys.ai.memoryFactStatusLabel
 import kotlinx.coroutines.launch
 
 /**
@@ -65,12 +75,19 @@ fun MemoryExplorerScreen(
     currentUserId: String,
     repository: AxonysRepository,
     onDismiss: () -> Unit,
-    onDeleteFact: suspend (String) -> Boolean
+    onDeleteFact: suspend (String) -> Boolean,
+    onUpdateFact: suspend (MemoryFact, MemoryFact) -> Boolean
 ) {
     val context = LocalContext.current
-    var memories by remember { mutableStateOf<List<MemoryFact>>(emptyList()) }
-    var preferences by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
-    var declaredProfile by remember { mutableStateOf<Map<String, Any>>(emptyMap()) }
+    var memories by remember(currentUserId) { mutableStateOf<List<MemoryFact>>(emptyList()) }
+    var preferences by remember(currentUserId) { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var declaredProfile by remember(currentUserId) { mutableStateOf<Map<String, Any>>(emptyMap()) }
+    var situations by remember(currentUserId) { mutableStateOf<List<SituationFactItem>>(emptyList()) }
+    var situationError by remember(currentUserId) { mutableStateOf(false) }
+    var editingSituation by remember(currentUserId) { mutableStateOf<SituationFactItem?>(null) }
+    var deletingSituation by remember(currentUserId) { mutableStateOf<SituationFactItem?>(null) }
+    var situationDraft by remember(currentUserId) { mutableStateOf("") }
+    var situationBusy by remember(currentUserId) { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(true) }
     var loadError by remember { mutableStateOf(false) }
     var loadAttempt by remember { mutableIntStateOf(0) }
@@ -78,10 +95,109 @@ fun MemoryExplorerScreen(
     var deleteError by remember { mutableStateOf(false) }
     var lastFailedDelete by remember { mutableStateOf<String?>(null) }
     var confirmDelete by remember { mutableStateOf<String?>(null) }
+    // Correction d'un fait : édition du contenu + provenance
+    var editingFact by remember { mutableStateOf<MemoryFact?>(null) }
+    var correctionText by remember { mutableStateOf("") }
     var selectedTab by remember { mutableStateOf(0) } // 0: Faits, 1: Préférences, 2: Déclaré par toi
+    var factQuery by remember { mutableStateOf("") }
+    var factSource by remember { mutableStateOf<String?>(null) }
+    var factToVerifyOnly by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     var isOfflineMode by remember { mutableStateOf(false) }
+
+    LaunchedEffect(currentUserId, loadAttempt) {
+        situations = emptyList()
+        situationError = false
+        try {
+            val token = AuthManager.getFreshIdentityToken(context)
+                ?: throw IllegalStateException("Session indisponible")
+            situations = repository.getSituationFacts(token, 100).facts
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            situationError = true
+        }
+    }
+
+    editingSituation?.let { fact ->
+        AxonysDialog(
+            title = "Corriger cette observation",
+            message = "La provenance et la date de validité sont conservées.",
+            confirmLabel = "Enregistrer",
+            confirmEnabled = !situationBusy && situationDraft.isNotBlank(),
+            dismissLabel = "Annuler",
+            onDismiss = { if (!situationBusy) editingSituation = null },
+            onConfirm = {
+                if (!situationBusy && situationDraft.isNotBlank()) {
+                    situationBusy = true
+                    scope.launch {
+                        try {
+                            val token = AuthManager.getFreshIdentityToken(context)
+                                ?: throw IllegalStateException("Session indisponible")
+                            val content = situationDraft.trim()
+                            repository.updateSituationFact(token, fact.id, content, fact.confidence, fact.valid_until)
+                            situations = situations.map { if (it.id == fact.id) it.copy(
+                                content = content, status = "confirmed") else it }
+                            editingSituation = null
+                            situationError = false
+                        } catch (e: Exception) {
+                            situationError = true
+                        } finally {
+                            situationBusy = false
+                        }
+                    }
+                }
+            },
+            messageContent = {
+                Column {
+                    OutlinedTextField(value = situationDraft,
+                        onValueChange = { situationDraft = it.take(4000) },
+                        modifier = Modifier.fillMaxWidth(), enabled = !situationBusy)
+                    if (situationError) Text("Correction impossible. Réessaie.",
+                        color = MaterialTheme.colorScheme.error)
+                }
+            }
+        )
+    }
+
+    deletingSituation?.let { fact ->
+        AxonysDialog(
+            title = "Oublier cette observation ?",
+            message = "Cette suppression est définitive.",
+            confirmLabel = "Oublier",
+            dismissLabel = "Garder",
+            danger = true,
+            confirmEnabled = !situationBusy,
+            messageContent = {
+                Column {
+                    Text("Cette suppression est définitive.")
+                    if (situationError) Text("Suppression impossible. Réessaie.",
+                        color = MaterialTheme.colorScheme.error)
+                }
+            },
+            onDismiss = { if (!situationBusy) deletingSituation = null },
+            onConfirm = {
+                if (!situationBusy) {
+                    situationBusy = true
+                    scope.launch {
+                        try {
+                            val token = AuthManager.getFreshIdentityToken(context)
+                                ?: throw IllegalStateException("Session indisponible")
+                            repository.deleteSituationFact(token, fact.id)
+                            situations = situations.filterNot { it.id == fact.id }
+                            deletingSituation = null
+                            situationError = false
+                        } catch (e: Exception) {
+                            situationError = true
+                        } finally {
+                            situationBusy = false
+                        }
+                    }
+                }
+            }
+        )
+    }
 
     LaunchedEffect(currentUserId, loadAttempt) {
         isLoading = true
@@ -212,6 +328,44 @@ fun MemoryExplorerScreen(
         )
     }
 
+    // Correction d'un fait (édition du contenu).
+    editingFact?.let { fact ->
+        AxonysDialog(
+            title = "Corriger ce fait",
+            message = "Modifie le contenu. La provenance et la date restent inchangées.",
+            confirmLabel = "Enregistrer",
+            onConfirm = {
+                val updatedFact = fact.copy(fact = correctionText.trim())
+                if (updatedFact.fact.isNotBlank() && updatedFact.fact != fact.fact) {
+                    scope.launch {
+                        try {
+                            if (onUpdateFact(fact, updatedFact)) {
+                                memories = memories.map { if (it.fact == fact.fact) updatedFact else it }
+                            }
+                        } catch (e: Exception) {
+                            Log.e("MemoryExplorer", "Update error: ${e.message}")
+                        }
+                    }
+                }
+                editingFact = null
+                correctionText = ""
+            },
+            dismissLabel = "Annuler",
+            onDismiss = { editingFact = null; correctionText = "" },
+            danger = false,
+            messageContent = {
+                androidx.compose.material3.OutlinedTextField(
+                    value = correctionText,
+                    onValueChange = { correctionText = it },
+                    label = { Text("Contenu du fait") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = false,
+                    maxLines = 4,
+                )
+            }
+        )
+    }
+
     Box(
         modifier = Modifier.fillMaxSize()
             .background(Color.Black.copy(alpha = 0.8f))
@@ -246,7 +400,7 @@ fun MemoryExplorerScreen(
                     }
                 }
 
-                AxonysCaption(text = "Ce que Axonys a retenu sur vous. Un fait s’oublie explicitement, jamais par tap anodin.")
+                AxonysCaption(text = "Ce que Axonys a retenu sur toi. Un fait s’oublie explicitement, jamais par tap anodin.")
                 Spacer(modifier = Modifier.height(AxonysSpacing.sm))
 
                 if (isOfflineMode) {
@@ -285,11 +439,17 @@ fun MemoryExplorerScreen(
                         onAction = { loadAttempt++ }
                     )
                 } else {
-                    AxonysSegment(
-                        options = listOf("Faits", "Préférences", "Déclaré par toi"),
-                        selected = selectedTab,
-                        onSelect = { selectedTab = it }
-                    )
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(AxonysSpacing.xs)
+                    ) {
+                        listOf("Faits", "Situations", "Préférences", "Déclaré par toi")
+                            .forEachIndexed { index, label ->
+                                FilterChip(selected = selectedTab == index,
+                                    onClick = { selectedTab = index },
+                                    label = { Text(label) })
+                            }
+                    }
                     Spacer(modifier = Modifier.height(AxonysSpacing.sm))
 
                     if (selectedTab == 0) {
@@ -299,18 +459,114 @@ fun MemoryExplorerScreen(
                                 subtitle = "Axonys n’a pas encore retenu de faits."
                             )
                         } else {
+                            // Recherche plein texte + filtre par source (audit v10).
+                            val foldedQuery = spotlightFold(factQuery.trim())
+                            val filtered = memories.filter { item ->
+                                (factSource == null || item.source == factSource) &&
+                                    // « À vérifier » (audit UI v14) : faits observés
+                                    // automatiquement, pas encore confirmés par toi.
+                                    (!factToVerifyOnly || item.source != "user_input") &&
+                                    (foldedQuery.isBlank() || spotlightFold(item.fact).contains(foldedQuery))
+                            }
+                            // Audit v10 : les faits en contradiction explicite passent en tête
+                            // (tri stable : l'ordre existant est conservé par ailleurs).
+                            val ordered = filtered.sortedByDescending { it.isContradicted() }
+                            OutlinedTextField(
+                                value = factQuery,
+                                onValueChange = { factQuery = it.take(100) },
+                                modifier = Modifier.fillMaxWidth(),
+                                singleLine = true,
+                                placeholder = { Text("Rechercher dans les faits…") }
+                            )
+                            Spacer(modifier = Modifier.height(AxonysSpacing.xs))
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(AxonysSpacing.xs),
+                                modifier = Modifier.horizontalScroll(rememberScrollState())
+                            ) {
+                                FilterChip(
+                                    selected = factSource == null,
+                                    onClick = { factSource = null },
+                                    label = { Text("Toutes", maxLines = 1, softWrap = false) },
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                )
+                                FilterChip(
+                                    selected = factToVerifyOnly,
+                                    onClick = { factToVerifyOnly = !factToVerifyOnly },
+                                    label = { Text("À vérifier", maxLines = 1, softWrap = false) },
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                )
+                                memories.map { it.source }.distinct().forEach { source ->
+                                    FilterChip(
+                                        selected = factSource == source,
+                                        onClick = { factSource = source },
+                                        label = {
+                                            Text(
+                                                memoryFactSourceLabel(source),
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp)
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(AxonysSpacing.sm))
+                            if (filtered.isEmpty()) {
+                                AxonysEmptyState(
+                                    title = "Aucun fait ne correspond",
+                                    subtitle = "Essaie un autre mot-clé ou retire le filtre."
+                                )
+                            } else {
                             LazyColumn(verticalArrangement = Arrangement.spacedBy(AxonysSpacing.sm)) {
-                                itemsIndexed(memories, key = { index, item -> "$index:${item.fact}" }) { _, item ->
+                                itemsIndexed(ordered, key = { index, item -> "$index:${item.fact}" }) { _, item ->
                                     MemoryFactRow(
                                         item = item,
                                         deleting = deletingFact == item.fact,
                                         deleteEnabled = deletingFact == null,
-                                        onDelete = { confirmDelete = item.fact }
+                                        onDelete = { confirmDelete = item.fact },
+                                        onCorrect = { fact ->
+                                            correctionText = fact.fact
+                                            editingFact = fact
+                                        },
+                                        correctionEnabled = editingFact == null,
                                     )
                                 }
                             }
+                            }
                         }
                     } else if (selectedTab == 1) {
+                        if (situationError) {
+                            TextButton(onClick = { loadAttempt++ }) { Text("Situations indisponibles · Réessayer") }
+                        }
+                        if (situations.isEmpty() && !situationError) {
+                            AxonysEmptyState(title = "Aucune situation", subtitle = "Les observations actives apparaîtront ici.")
+                        } else {
+                            LazyColumn(verticalArrangement = Arrangement.spacedBy(AxonysSpacing.sm)) {
+                                items(situations, key = { it.id }) { fact ->
+                                    AxonysCard {
+                                        Column(modifier = Modifier.padding(AxonysSpacing.md)) {
+                                            Text(fact.title, style = MaterialTheme.typography.titleSmall)
+                                            Text(fact.content, style = MaterialTheme.typography.bodyMedium)
+                                            Text("Via ${memoryFactSourceLabel(fact.source)} · ${(fact.confidence * 100).toInt()} % · ${memoryFactStatusLabel(fact.status)}",
+                                                style = MaterialTheme.typography.labelSmall)
+                                            fact.valid_until?.let {
+                                                AxonysCaption(text = "Valide jusqu’au ${TaskDeadlineCodec.display(it)}")
+                                            }
+                                            Row {
+                                                TextButton(enabled = !situationBusy, onClick = {
+                                                    situationDraft = fact.content
+                                                    editingSituation = fact
+                                                }) { Text("Corriger") }
+                                                TextButton(enabled = !situationBusy, onClick = {
+                                                    deletingSituation = fact
+                                                }) { Text("Oublier") }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else if (selectedTab == 2) {
                         if (preferences.isEmpty()) {
                             AxonysEmptyState(
                                 title = "Aucune préférence",
@@ -347,38 +603,98 @@ fun MemoryExplorerScreen(
     }
 }
 
-/** Ligne de fait pure : texte, date discrète, oubli en deux temps. */
+/** Ligne de fait : texte, provenance, confiance, statut, oubli/correction en deux temps. */
 @Composable
 fun MemoryFactRow(
     item: MemoryFact,
     deleting: Boolean,
     deleteEnabled: Boolean,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onCorrect: (MemoryFact) -> Unit,
+    correctionEnabled: Boolean = true,
 ) {
+    val sourceLabel = memoryFactSourceLabel(item.source)
+    val confidenceLabel = memoryFactConfidenceLabel(item.confidence)
+    // Statut effectif : un ancien serveur peut omettre le champ (null) → actif.
+    val effectiveStatus = item.status?.takeIf { it.isNotBlank() } ?: "active"
+    val statusLabel = memoryFactStatusLabel(effectiveStatus)
+    val statusTone = when (effectiveStatus) {
+        "active" -> AxonysTone.Info
+        "resolved" -> AxonysTone.Success
+        "discarded" -> AxonysTone.Neutral
+        else -> AxonysTone.Warning
+    }
+
     AxonysCard {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(item.fact, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                item.timestamp?.split(" ")?.firstOrNull()?.takeIf { it.isNotBlank() }?.let {
-                    AxonysCaption(text = it)
+        Column(modifier = Modifier.padding(AxonysSpacing.md)) {
+            // Contenu principal
+            Row(verticalAlignment = Alignment.Top) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(item.fact, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+
+                    // Provenance + confiance + statut
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        item.timestamp?.takeIf { it.isNotBlank() }?.let { stamp ->
+                            AxonysCaption(text = TaskDeadlineCodec.displayLoose(stamp))
+                        }
+                        Text(
+                            text = "Via $sourceLabel",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        confidenceLabel?.let { conf ->
+                            Text(
+                                text = "Confiance : $conf",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        AxonysStatusChip(text = statusLabel, tone = statusTone)
+                    }
+                    item.validUntil?.let { validUntil ->
+                        AxonysCaption(text = "Valide jusqu’au ${TaskDeadlineCodec.display(validUntil)}")
+                    }
+                    memoryFactContradictionLabel(item)?.let { raison ->
+                        AxonysCaption(text = "Contradiction signalée ($raison) : vérifie, corrige ou oublie ce fait.")
+                    }
                 }
             }
-            IconButton(
-                onClick = onDelete,
-                enabled = deleteEnabled && !deleting
+
+            Spacer(modifier = Modifier.height(AxonysSpacing.sm))
+
+            // Actions : Corriger / Oublier
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                if (deleting) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(AxonysSpacing.lg),
-                        strokeWidth = AxonysSpacing.xs,
-                        color = MaterialTheme.colorScheme.error
-                    )
-                } else {
-                    Icon(
-                        imageVector = Icons.Filled.Delete,
-                        contentDescription = "Oublier ce fait",
-                        tint = MaterialTheme.colorScheme.error.copy(alpha = 0.8f)
-                    )
+                TextButton(
+                    onClick = { onCorrect(item) },
+                    enabled = correctionEnabled && !deleting && effectiveStatus == "active"
+                ) {
+                    Text("Corriger")
+                }
+                Spacer(modifier = Modifier.width(AxonysSpacing.sm))
+                IconButton(
+                    onClick = onDelete,
+                    enabled = deleteEnabled && !deleting
+                ) {
+                    if (deleting) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(AxonysSpacing.md),
+                            strokeWidth = AxonysSpacing.xs,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Filled.Delete,
+                            contentDescription = "Oublier ce fait",
+                            tint = MaterialTheme.colorScheme.error.copy(alpha = 0.8f)
+                        )
+                    }
                 }
             }
         }

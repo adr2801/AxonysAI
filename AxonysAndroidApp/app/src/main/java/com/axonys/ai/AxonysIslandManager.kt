@@ -23,6 +23,21 @@ object AxonysIslandManager {
     private val notificationQueue = mutableListOf<String>()
     @Volatile
     private var isDisplayingNotification = false
+    // Phase 4 (plan v21) : travail de fond serveur actif = îlot en « working »
+    // (jamais par-dessus une notification en cours d'affichage).
+    @Volatile
+    private var workActive = false
+
+    fun setWorkActive(active: Boolean) {
+        workActive = active
+        val current = _islandState.value
+        if (current.state == IslandState.NOTIFICATION) return
+        if (active && current.state in setOf(IslandState.IDLE, IslandState.WORKING)) {
+            _islandState.value = current.copy(state = IslandState.WORKING)
+        } else if (!active && current.state == IslandState.WORKING) {
+            _islandState.value = current.copy(state = IslandState.IDLE)
+        }
+    }
 
     fun update(
         state: IslandState? = null,
@@ -41,8 +56,12 @@ object AxonysIslandManager {
         }
 
         val current = _islandState.value
+        val requestedState = when {
+            state == IslandState.IDLE && workActive -> IslandState.WORKING
+            else -> state
+        }
         _islandState.value = current.copy(
-            state = state ?: current.state,
+            state = requestedState ?: current.state,
             message = message ?: current.message,
             xrMode = xrMode ?: current.xrMode,
             isComplex = isComplex ?: current.isComplex,

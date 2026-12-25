@@ -1,6 +1,9 @@
 package com.axonys.ai
 
 import okhttp3.ConnectionPool
+import okhttp3.MultipartBody
+import retrofit2.http.Multipart
+import retrofit2.http.Part
 import android.net.Uri
 import retrofit2.Retrofit
 import retrofit2.converter.gson.GsonConverterFactory
@@ -107,6 +110,42 @@ interface AxonysApiService {
     suspend fun getGoogleOAuthStatus(
         @Header("Authorization") authorization: String
     ): GoogleOAuthStatusResponse
+
+    // Sonde publique d'une machine (Réglages → Machines) : aucun jeton
+    // exigé côté serveur ; réponse minimale, aucun secret.
+    @GET("v1/public/status")
+    suspend fun getPublicStatus(): PublicStatusResponse
+
+    // PC distant (phase 5) : appareils desktop appairés + ordres
+    // chiffrés. L'exécution a lieu sur le PC après confirmation locale.
+    @GET("v1/agent/devices")
+    suspend fun getDesktopDevices(
+        @Header("Authorization") authorization: String
+    ): DesktopDevicesResponse
+
+    @POST("v1/agent/devices/pair")
+    suspend fun pairDesktopDevice(
+        @Header("Authorization") authorization: String,
+        @Body request: DesktopPairCodeRequest
+    ): DesktopDevice
+
+    @POST("v1/agent/devices/{deviceId}/revoke")
+    suspend fun revokeDesktopDevice(
+        @Header("Authorization") authorization: String,
+        @Path("deviceId") deviceId: String
+    ): GenericResponse
+
+    @POST("v1/agent/device-orders")
+    suspend fun createDesktopOrder(
+        @Header("Authorization") authorization: String,
+        @Body request: DesktopOrderCreateRequest
+    ): DesktopOrderResponse
+
+    @GET("v1/agent/device-orders/{orderId}")
+    suspend fun getDesktopOrder(
+        @Header("Authorization") authorization: String,
+        @Path("orderId") orderId: String
+    ): DesktopOrderResponse
 
     @retrofit2.http.DELETE("v1/oauth/google/connection")
     suspend fun disconnectGoogleOAuth(
@@ -249,6 +288,169 @@ interface AxonysApiService {
         @Query("period_days") periodDays: Int = 30
     ): AccountMetricsResponse
 
+    @GET("v1/agent/attention")
+    suspend fun getAttentionSummary(
+        @Header("Authorization") authorization: String,
+        @Query("days") days: Int = 7
+    ): AttentionSummaryResponse
+
+    @POST("v1/agent/proposals/{proposalId}/actions")
+    suspend fun applyProposalAction(
+        @Header("Authorization") authorization: String,
+        @Path("proposalId") proposalId: String,
+        @Body request: ProposalActionRequest
+    ): ProposalActionResult
+
+    @GET("v1/agent/autonomy-report")
+    suspend fun getAutonomyReport(
+        @Header("Authorization") authorization: String
+    ): AutonomyReportResponse
+
+    @POST("v1/agent/notifications/{notificationId}/swipe")
+    suspend fun recordNotificationSwipe(
+        @Header("Authorization") authorization: String,
+        @Path("notificationId") notificationId: String
+    ): ProposalActionResult
+
+    @GET("v1/agent/journal")
+    suspend fun getAgentJournal(
+        @Header("Authorization") authorization: String,
+        @Query("limit") limit: Int = 50
+    ): AgentJournalResponse
+
+    @GET("v1/agent/runs")
+    suspend fun getAgentRuns(
+        @Header("Authorization") authorization: String,
+        @Query("limit") limit: Int = 20
+    ): AgentRunsResponse
+
+    @POST("v1/agent/runs/{runId}/cancel")
+    suspend fun cancelAgentRun(
+        @Header("Authorization") authorization: String,
+        @Path("runId") runId: String
+    ): AgentRunCancelResponse
+
+    @GET("v1/agent/email-intake/quarantine")
+    suspend fun getEmailQuarantine(
+        @Header("Authorization") authorization: String,
+        @Query("limit") limit: Int = 20
+    ): EmailQuarantineResponse
+
+    @POST("v1/agent/email-intake/quarantine/{quarantineId}/release")
+    suspend fun releaseEmailQuarantine(
+        @Header("Authorization") authorization: String,
+        @Path("quarantineId") quarantineId: String
+    ): Map<String, Any?>
+
+    @DELETE("v1/agent/email-intake/quarantine/{quarantineId}")
+    suspend fun discardEmailQuarantine(
+        @Header("Authorization") authorization: String,
+        @Path("quarantineId") quarantineId: String
+    ): retrofit2.Response<Unit>
+
+    @GET("v1/agent/soul")
+    suspend fun getSoul(
+        @Header("Authorization") authorization: String
+    ): SoulResponse
+
+    @PUT("v1/agent/soul")
+    suspend fun updateSoul(
+        @Header("Authorization") authorization: String,
+        @Body request: SoulUpdateRequest
+    ): SoulResponse
+
+    @GET("v1/agent/identity")
+    suspend fun getIdentity(
+        @Header("Authorization") authorization: String
+    ): IdentityResponse
+
+    @PUT("v1/agent/identity")
+    suspend fun updateIdentity(
+        @Header("Authorization") authorization: String,
+        @Body request: IdentityUpdateRequest
+    ): IdentityResponse
+
+    @PUT("v1/agent/identity/voice-catalog")
+    suspend fun updateVoiceCatalog(
+        @Header("Authorization") authorization: String,
+        @Body request: VoiceCatalogUpdateRequest
+    ): VoiceCatalogResponse
+
+    @GET("v1/agent/provider-keys")
+    suspend fun getProviderKeys(
+        @Header("Authorization") authorization: String
+    ): ProviderKeysResponse
+
+    @PUT("v1/agent/provider-keys")
+    suspend fun putProviderKey(
+        @Header("Authorization") authorization: String,
+        @Body request: ProviderKeyCreateRequest
+    ): ProviderKeyCreateResponse
+
+    @POST("v1/agent/provider-keys/test")
+    suspend fun testProviderKey(
+        @Header("Authorization") authorization: String,
+        @Body request: ProviderKeyTestRequest
+    ): ProviderKeyTestResponse
+
+    @DELETE("v1/agent/provider-keys/{keyId}")
+    suspend fun revokeProviderKey(
+        @Header("Authorization") authorization: String,
+        @Path("keyId") keyId: String
+    )
+
+    @GET("v1/agent/provider-keys/usage")
+    suspend fun getByokUsage(
+        @Header("Authorization") authorization: String
+    ): ByokUsageSummary
+
+    @GET("v1/agent/provider-keys/routing")
+    suspend fun getByokRouting(
+        @Header("Authorization") authorization: String
+    ): ByokRoutingResponse
+
+    @PUT("v1/agent/provider-keys/routing")
+    suspend fun updateByokRouting(
+        @Header("Authorization") authorization: String,
+        @Body request: ByokRoutingUpdateRequest
+    ): ByokRoutingResponse
+
+    @GET("v1/agent/provider-keys/thread-provider")
+    suspend fun getThreadProvider(
+        @Header("Authorization") authorization: String,
+        @Query("thread_id") threadId: String
+    ): ThreadProviderResponse
+
+    @PUT("v1/agent/provider-keys/thread-provider")
+    suspend fun updateThreadProvider(
+        @Header("Authorization") authorization: String,
+        @Body request: ThreadProviderUpdateRequest
+    ): ThreadProviderResponse
+
+    @DELETE("v1/agent/provider-keys/thread-provider")
+    suspend fun clearThreadProvider(
+        @Header("Authorization") authorization: String,
+        @Query("thread_id") threadId: String
+    ): ThreadProviderResponse
+
+    @POST("v1/agent/avatar/generate")
+    suspend fun generateAvatar(
+        @Header("Authorization") authorization: String,
+        @Body request: AvatarGenerateRequest
+    ): AvatarGenerateResponse
+
+    @POST("v1/agent/avatar/variants")
+    suspend fun generateAvatarVariants(
+        @Header("Authorization") authorization: String,
+        @Body request: AvatarVariantsRequest
+    ): AvatarVariantsResponse
+
+    @GET("v1/agent/avatar/content/{artifactId}")
+    suspend fun getAvatarContent(
+        @Header("Authorization") authorization: String,
+        @Path("artifactId") artifactId: String
+    ): AvatarContentResponse
+
     @GET("v1/agent/profile")
     suspend fun getWorkingProfile(
         @Header("Authorization") authorization: String
@@ -313,6 +515,12 @@ interface AxonysApiService {
         @Body request: CaptureCreateRequest
     ): CaptureCreateResponse
 
+    @POST("v1/agent/capture/{itemId}/discard")
+    suspend fun discardCaptureItem(
+        @Header("Authorization") authorization: String,
+        @retrofit2.http.Path("itemId") itemId: String
+    ): GenericResponse
+
     @POST("v1/agent/situation-facts")
     suspend fun createSituationFact(
         @Header("Authorization") authorization: String,
@@ -331,6 +539,13 @@ interface AxonysApiService {
         @Path("factId") factId: String
     ): GenericResponse
 
+    @PATCH("v1/agent/situation-facts/{factId}")
+    suspend fun updateSituationFact(
+        @Header("Authorization") authorization: String,
+        @Path("factId") factId: String,
+        @Body request: SituationFactUpdateRequest
+    ): GenericResponse
+
     @GET("v1/agent/drafts")
     suspend fun getWorkspaceDrafts(
         @Header("Authorization") authorization: String,
@@ -342,6 +557,37 @@ interface AxonysApiService {
         @Header("Authorization") authorization: String,
         @Query("q") query: String
     ): ProjectStatusResponse
+
+    @PATCH("v1/agent/drafts/{draftId}")
+    suspend fun updateWorkspaceDraft(
+        @Header("Authorization") authorization: String,
+        @Path("draftId") draftId: String,
+        @Body request: WorkspaceDraftUpdateRequest
+    ): WorkspaceDraftResponse
+
+    @Multipart
+    @POST("v1/agent/artifacts")
+    suspend fun uploadArtifact(
+        @Header("Authorization") authorization: String,
+        @Part file: MultipartBody.Part
+    ): ArtifactUploadResponse
+
+    @GET("v1/agent/legal-acceptance")
+    suspend fun getLegalAcceptance(
+        @Header("Authorization") authorization: String
+    ): LegalAcceptanceResponse
+
+    @POST("v1/agent/legal-acceptance")
+    suspend fun recordLegalAcceptance(
+        @Header("Authorization") authorization: String,
+        @Body request: LegalAcceptanceRequest
+    ): LegalAcceptanceResponse
+
+    @POST("chat/{requestId}/cancel")
+    suspend fun cancelChatGeneration(
+        @Header("Authorization") authorization: String,
+        @Path("requestId") requestId: String
+    ): CancelGenerationResponse
 
     @POST("v1/agent/drafts/{draftId}/confirm")
     suspend fun confirmWorkspaceDraft(
@@ -450,6 +696,26 @@ interface AxonysApiService {
         @Header("Authorization") authorization: String,
         @Path("monitorId") monitorId: String
     ): GenericResponse
+
+    @GET("v1/agent/follow-runs")
+    suspend fun getFollowRuns(
+        @Header("Authorization") authorization: String,
+        @Query("kind") kind: String? = null,
+        @Query("ref_id") refId: String? = null,
+        @Query("limit") limit: Int = 50
+    ): FollowRunsResponse
+
+    @POST("v1/agent/history/claim")
+    suspend fun claimHistory(
+        @Header("Authorization") authorization: String,
+        @Body request: HistoryClaimRequest
+    ): HistoryClaimResponse
+
+    @POST("v1/agent/follow-runs/run")
+    suspend fun triggerFollowRun(
+        @Header("Authorization") authorization: String,
+        @Body request: FollowRunTriggerRequest
+    ): FollowRunTriggerResponse
 
     @GET("v1/admin/status")
     suspend fun getAdminStatus(
@@ -633,6 +899,17 @@ interface AxonysApiService {
         @Header("Authorization") authorization: String
     ): AgentSettingsResponse
 
+    @POST("v1/agent/feedback/rules/apply")
+    suspend fun applyFeedbackRule(
+        @Header("Authorization") authorization: String,
+        @Body request: FeedbackRuleApplyRequest
+    ): FeedbackRuleApplyResponse
+
+    @POST("v1/agent/feedback/suggest-rule")
+    suspend fun suggestFeedbackRule(
+        @Header("Authorization") authorization: String
+    ): FeedbackRuleSuggestResponse
+
     @GET("v1/account/usage")
     suspend fun getAccountUsage(
         @Header("Authorization") authorization: String
@@ -793,12 +1070,26 @@ interface AxonysApiService {
         @Query("limit") limit: Int = 200
     ): HistoryResponse
 
+    @POST("v1/agent/proactive-messages/{proactive_id}/read")
+    suspend fun markOwnProactiveMessageRead(
+        @Header("Authorization") authorization: String,
+        @Path("proactive_id") proactiveId: String,
+        @Body body: Map<String, String>
+    ): GenericResponse
+
     @GET("memory/{user_id}")
     suspend fun getMemory(@Path("user_id") userId: String): MemoryResponse
 
 
     @POST("memory/delete")
     suspend fun deleteMemoryFact(@Body request: DeleteMemoryRequest): GenericResponse
+
+    @POST("memory/{fact_id}/update")
+    suspend fun updateMemoryFact(
+        @Header("Authorization") authorization: String,
+        @Path("fact_id") factId: String,
+        @Body request: UpdateMemoryRequest
+    ): GenericResponse
 
 
     @GET("preferences/{user_id}")
@@ -817,7 +1108,7 @@ interface AxonysApiService {
     suspend fun addTask(@Path("user_id") userId: String, @Body task: TaskRequest): GenericResponse
 
     @POST("tasks/{user_id}/delete")
-    suspend fun deleteTask(@Path("user_id") userId: String, @Body body: Map<String, Any?>): GenericResponse
+    suspend fun deleteTask(@Path("user_id") userId: String, @Body body: TaskIdRequest): GenericResponse
 
     @retrofit2.http.DELETE("v1/tasks/{taskId}")
     suspend fun deleteOwnedTask(
@@ -826,10 +1117,10 @@ interface AxonysApiService {
     ): GenericResponse
 
     @POST("tasks/{user_id}/complete")
-    suspend fun completeTask(@Path("user_id") userId: String, @Body body: Map<String, Any?>): GenericResponse
+    suspend fun completeTask(@Path("user_id") userId: String, @Body body: TaskIdRequest): GenericResponse
 
     @POST("tasks/{user_id}/reopen")
-    suspend fun reopenTask(@Path("user_id") userId: String, @Body body: Map<String, Any?>): GenericResponse
+    suspend fun reopenTask(@Path("user_id") userId: String, @Body body: TaskIdRequest): GenericResponse
 
     @POST("chat/stream")
     @retrofit2.http.Streaming

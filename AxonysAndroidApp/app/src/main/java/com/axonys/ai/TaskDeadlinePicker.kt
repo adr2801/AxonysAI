@@ -20,6 +20,44 @@ object TaskDeadlineCodec {
         OffsetDateTime.parse(value).atZoneSameInstant(ZoneId.systemDefault())
             .format(DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm"))
     }.getOrDefault(value)
+
+    /** Affichage tolérant (Phase 9) : ISO avec offset, ou date/heure
+     *  séparées par un espace (formats BDD historiques de la mémoire),
+     *  sinon la valeur telle quelle. Jamais de « AAAA-MM-JJ » tronqué. */
+    fun displayLoose(value: String): String {
+        val strict = display(value)
+        if (strict != value) return strict
+        return runCatching {
+            LocalDateTime.parse(value.trim().replace(" ", "T"))
+                .format(DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm"))
+        }.getOrDefault(value)
+    }
+
+    /** Étiquette relative d'un instant passé (« il y a 2 h »), repli affichage absolu. */
+    fun relativeLabel(value: String?): String {
+        val parsed = value?.let { runCatching { OffsetDateTime.parse(it) }.getOrNull() }
+            ?: return display(value ?: "")
+        val minutes = java.time.Duration.between(parsed.toInstant(), Instant.now()).toMinutes()
+        return when {
+            minutes < 1 -> "à l'instant"
+            minutes < 60 -> "il y a $minutes min"
+            minutes < 60 * 24 -> "il y a ${minutes / 60} h"
+            else -> "il y a ${minutes / (60 * 24)} j"
+        }
+    }
+
+    /** Expiration relative honnête d'une proposition (« expire dans 2 h »). */
+    fun expiryLabel(value: String?): String {
+        val parsed = value?.let { runCatching { OffsetDateTime.parse(it) }.getOrNull() }
+            ?: return display(value ?: "")
+        val minutes = java.time.Duration.between(Instant.now(), parsed.toInstant()).toMinutes()
+        return when {
+            minutes <= 0 -> "expirée"
+            minutes < 60 -> "expire dans $minutes min"
+            minutes < 60 * 48 -> "expire dans ${minutes / 60} h"
+            else -> "expire dans ${minutes / (60 * 24)} j"
+        }
+    }
 }
 
 object TaskReminderLabels {
@@ -58,14 +96,20 @@ object TaskReminderLabels {
         rule?.takeIf { it in setOf("daily", "weekly", "monthly") }
 }
 
-fun pickTaskDeadline(context: Context, onSelected: (String) -> Unit) {
+fun pickTaskDeadline(
+    context: Context,
+    onSelected: (String) -> Unit,
+    onError: (String) -> Unit = {
+        android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_LONG).show()
+    }
+) {
     val initial = ZonedDateTime.now().plusHours(1)
     DatePickerDialog(context, { _, year, month, day ->
         TimePickerDialog(context, { _, hour, minute ->
             val deadline = TaskDeadlineCodec.encode(
                 LocalDateTime.of(year, month + 1, day, hour, minute), ZoneId.systemDefault())
             if (deadline != null) onSelected(deadline)
-            else android.widget.Toast.makeText(context, "Cette heure n’existe pas dans ce fuseau", android.widget.Toast.LENGTH_LONG).show()
+            else onError("Cette heure n’existe pas dans ce fuseau. Choisis un autre horaire.")
         }, initial.hour, initial.minute, true).show()
     }, initial.year, initial.monthValue - 1, initial.dayOfMonth).show()
 }
